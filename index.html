@@ -570,6 +570,34 @@
   </div>
 
 <script>
+  window.addEventListener('error', function (e) {
+    const box = document.getElementById('mainContent');
+    if (box) {
+      box.innerHTML = `<div class="card" style="color:#b91c1c; cursor:default;">
+        <b>⚠️ حدث خطأ أثناء التشغيل:</b><br>
+        <span style="font-size:12px; direction:ltr; display:block; margin-top:6px;">${String(e.message)}</span>
+        <span style="font-size:12px;">السطر: ${e.lineno || '?'}</span>
+      </div>`;
+    }
+  });
+
+  function safeLoadState() {
+    const keys = ['sunbula_db_v30', 'sunbula_db_v29', 'sunbula_db_v28'];
+    for (const k of keys) {
+      let raw = null;
+      try { raw = localStorage.getItem(k); } catch (_) { continue; }
+      if (!raw) continue;
+      try {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === 'object') return obj;
+      } catch (err) {
+        try { localStorage.setItem(k + '_broken_' + Date.now(), raw); } catch (_) {}
+        console.error('تعذر قراءة البيانات المحفوظة في', k, err);
+      }
+    }
+    return null;
+  }
+
   const DEFAULT_DRIVE_EMAIL = 'lly781061@gmail.com';
   const SYNC_TS_KEY = 'sunbula_cloud_updated_at';
 
@@ -703,7 +731,7 @@
     } catch (_) {}
   }
 
-  let state = JSON.parse(localStorage.getItem('sunbula_db_v30')) || JSON.parse(localStorage.getItem('sunbula_db_v29')) || JSON.parse(localStorage.getItem('sunbula_db_v28')) || {
+  let state = safeLoadState() || {
     storeName: 'محل الكهربائيات والإنشائيات - السنبلة',
     userEmail: DEFAULT_DRIVE_EMAIL,
     emailBackups: {},
@@ -2758,6 +2786,21 @@
   }
 
   function render() {
+    try {
+      renderInner();
+    } catch (err) {
+      const box = document.getElementById('mainContent');
+      if (box) {
+        box.innerHTML = `<div class="card" style="color:#b91c1c; cursor:default;">
+          <b>⚠️ خطأ في عرض الصفحة:</b><br>
+          <span style="font-size:12px; direction:ltr; display:block; margin-top:6px;">${String((err && err.message) || err)}</span>
+        </div>`;
+      }
+      console.error(err);
+    }
+  }
+
+  function renderInner() {
     const area = document.getElementById('mainContent');
     const q = document.getElementById('searchBox').value.toLowerCase();
 
@@ -2788,7 +2831,7 @@
             </div>
           `}
         </div>
-        ${state.items.map(i => `<div class="card" onclick="openItemModal(${i.id})" style="${getCardStyle(i.cardColor, i.textColor)} display:flex; justify-content:space-between; align-items:center;"><div><b class="clickable-name">${i.name}</b><br><span style="font-size:12px; color:var(--item-price-color);">السعر: ${i.price.toLocaleString()} د.ع</span></div><button class="btn btn-blue" onclick="event.stopPropagation();addToCart(${i.id})">+ إضافة</button></div>`).join('')}
+        ${state.items.map(i => `<div class="card" onclick="openItemModal(${i.id})" style="${getCardStyle(i.cardColor, i.textColor)} display:flex; justify-content:space-between; align-items:center;"><div><b class="clickable-name">${i.name}</b><br><span style="font-size:12px; color:var(--item-price-color);">السعر: ${Number(i.price || 0).toLocaleString()} د.ع</span></div><button class="btn btn-blue" onclick="event.stopPropagation();addToCart(${i.id})">+ إضافة</button></div>`).join('')}
       `;
     } 
     else if (currentTab === 'store') {
@@ -3153,5 +3196,1333 @@
   checkScheduledAutoDriveBackup();
   setInterval(checkScheduledAutoDriveBackup, 30000);
 </script>
+
+<!-- ===================== الإضافات الذكية ===================== -->
+<script>
+(function () {
+  if (!state.smart) state.smart = { lowStock: 3, overdueDays: 3, debtWarnDays: 30, backupWarnDays: 3 };
+
+  const e2 = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const m2 = n => Math.round(Number(n) || 0).toLocaleString() + ' د.ع';
+  const BTN = (color) => `class="btn ${color}" style="padding:5px 9px;font-size:11px;"`;
+
+  function parseDay(str) {
+    const s = String(str || '');
+    let m = s.match(/(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return new Date(+m[1], +m[2] - 1, +m[3]);
+    m = s.match(/(\d{2})-(\d{2})-(\d{4})/);
+    if (m) return new Date(+m[3], +m[2] - 1, +m[1]);
+    return null;
+  }
+  function daysAgo(str) {
+    const d = parseDay(str);
+    if (!d) return null;
+    const n = new Date();
+    return Math.floor((new Date(n.getFullYear(), n.getMonth(), n.getDate()) - d) / 86400000);
+  }
+  function lastDebtDate(d) { return d.history && d.history[0] ? d.history[0].date : ''; }
+  function lastBackupDays() {
+    const op = state.driveBackupOperations && state.driveBackupOperations[0];
+    const ref = op ? op.savedAt : ((state.driveAutoBackup && state.driveAutoBackup.lastRunDateTime) || '');
+    return ref ? daysAgo(ref) : null;
+  }
+  function waNumber(phone) {
+    let s = String(phone || '').replace(/\D/g, '');
+    if (!s) return '';
+    if (s.startsWith('00')) s = s.slice(2);
+    else if (s.startsWith('0')) s = '964' + s.slice(1);
+    return s;
+  }
+  function sendWhatsApp(phone, text) {
+    const n = waNumber(phone);
+    if (!n) return alert('لا يوجد رقم هاتف صالح لهذا العميل.');
+    window.open(`https://wa.me/${n}?text=${encodeURIComponent(text)}`, '_blank');
+  }
+  function downloadCSV(filename, rows) {
+    const csv = '\uFEFF' + rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+  function chip(label, value) {
+    return `<div style="background:#f8fafc;border-radius:10px;padding:6px;text-align:center;font-size:11px;color:#6b7280;">${label}<b style="display:block;color:#111827;font-size:13px;margin-top:2px;">${value}</b></div>`;
+  }
+  function row(html) {
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 0;border-bottom:1px dashed #fde68a;font-size:12px;">${html}</div>`;
+  }
+
+  function buildPanel() {
+    const S = state.smart;
+    const alertsOn = S.panelEnabled !== false;
+    const activeRents = state.rents.filter(r => r.status === 'active');
+    const overdue = activeRents.filter(r => getEffectiveRentDays(r) >= S.overdueDays);
+    const debtsOpen = state.debts.filter(d => d.amount > 0);
+    const lateDebts = debtsOpen.filter(d => { const a = daysAgo(lastDebtDate(d)); return a !== null && a >= S.debtWarnDays; });
+    const lowItems = state.items.filter(i => i.qty <= S.lowStock);
+    const bAge = lastBackupDays();
+    const totalDebt = debtsOpen.reduce((s, d) => s + d.amount, 0);
+
+    let alerts = '';
+
+    if (overdue.length) {
+      alerts += `<div style="margin-bottom:8px;"><b style="color:#b45309;font-size:12px;">⏰ معدات تجاوزت ${S.overdueDays} أيام</b>` +
+        overdue.map(r => row(`<span>${e2(r.customer)} — ${e2(r.equipName)} (${getEffectiveRentDays(r)} يوم)</span><button ${BTN('btn-green')} onclick="smartRemindRent(${r.id})">📱 تذكير</button>`)).join('') +
+        `</div>`;
+    }
+
+    if (lateDebts.length) {
+      alerts += `<div style="margin-bottom:8px;"><b style="color:#b45309;font-size:12px;">📒 ديون لم تتحرك منذ ${S.debtWarnDays} يوماً</b>` +
+        lateDebts.map(d => row(`<span>${e2(d.name)} — ${m2(d.amount)}</span><button ${BTN('btn-green')} onclick="smartRemindDebt(${d.id})">📱 تذكير</button>`)).join('') +
+        `</div>`;
+    }
+
+    if (lowItems.length) {
+      alerts += `<div style="margin-bottom:8px;"><b style="color:#b45309;font-size:12px;">📦 أصناف قاربت على النفاد (≤ ${S.lowStock})</b>` +
+        lowItems.map(i => row(`<span>${e2(i.name)} — الكمية: <b>${i.qty}</b></span><button ${BTN('btn-blue')} onclick="smartGoItem(${i.id})">تعديل</button>`)).join('') +
+        `</div>`;
+    }
+
+    if (bAge === null || bAge >= S.backupWarnDays) {
+      alerts += `<div style="margin-bottom:8px;">${row(`<span>💾 ${bAge === null ? 'لا توجد نسخة احتياطية مسجلة' : `آخر نسخة احتياطية منذ ${bAge} يوم`}</span><button ${BTN('btn-teal')} onclick="smartBackupNow()">حفظ الآن</button>`)}</div>`;
+    }
+
+    if (!alerts) alerts = `<div style="font-size:12px;color:#059669;margin-bottom:6px;">✅ لا توجد تنبيهات حالياً</div>`;
+
+    let settings = '';
+    if (currentTab === 'reports') {
+      settings = `
+        <div style="border-top:1px dashed #fde68a;margin-top:8px;padding-top:8px;">
+          <div style="font-weight:bold;font-size:12px;margin-bottom:6px;">⚙️ حدود التنبيه</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <label style="font-size:11px;">حد نفاد المخزون<input type="number" id="smLow" class="form-control" value="${S.lowStock}"></label>
+            <label style="font-size:11px;">تأخر المعدة (أيام)<input type="number" id="smOver" class="form-control" value="${S.overdueDays}"></label>
+            <label style="font-size:11px;">تأخر الدين (أيام)<input type="number" id="smDebt" class="form-control" value="${S.debtWarnDays}"></label>
+            <label style="font-size:11px;">تذكير النسخ (أيام)<input type="number" id="smBackup" class="form-control" value="${S.backupWarnDays}"></label>
+          </div>
+          <div style="border-top:1px dashed #fde68a;margin-top:8px;padding-top:8px;">
+            <div style="font-weight:bold;font-size:12px;margin-bottom:4px;">📥 استيراد ديون من البرنامج القديم</div>
+            <div style="font-size:11px;color:#6b7280;margin-bottom:6px;">الصيغة: الاسم | الهاتف | المبلغ | التاريخ | ملاحظة — الموجب دين، والسالب دفعة. اكتب من الأقدم إلى الأحدث.</div>
+            <textarea id="smImport" class="form-control" rows="5" placeholder="امير الصباغ | 07733786991 | 100 | 2026-05-10 22:00 | تصليح"></textarea>
+            <button class="btn btn-teal" style="width:100%;margin-top:6px;" onclick="smartImportDebts()">استيراد الديون</button>
+            <button class="btn btn-red" style="width:100%;margin-top:6px;" onclick="smartClearAllDebts()">🗑️ حذف جميع الديون</button>
+          </div>
+          <button class="btn btn-blue" style="width:100%;margin-top:8px;" onclick="smartSaveThresholds()">حفظ الحدود</button>
+          <div style="display:flex;gap:6px;margin-top:8px;">
+            <button class="btn btn-green" style="flex:1;font-size:12px;" onclick="smartExportDebts()">📥 تصدير الديون CSV</button>
+            <button class="btn btn-green" style="flex:1;font-size:12px;" onclick="smartExportRents()">📥 تصدير الإيجار CSV</button>
+          </div>
+        </div>`;
+    }
+
+    return `
+      <div id="smartPanel" style="background:#fffbeb;border:1px solid #fde68a;border-radius:14px;padding:10px;margin-bottom:10px;">
+        <div style="font-weight:bold;font-size:13px;margin-bottom:8px;">🧠 لوحة ذكية</div>
+        <div style="${alertsOn ? '' : 'display:none;'}display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px;">
+          ${chip('المستحق على الزبائن', m2(totalDebt))}
+          ${chip('إيجارات نشطة', activeRents.length)}
+          ${chip('أصناف منخفضة', lowItems.length)}
+        </div>
+        ${alertsOn ? alerts : ''}
+        ${settings}
+      </div>`;
+  }
+
+  function injectPanel() {
+    const area = document.getElementById('mainContent');
+    if (!area) return;
+    const old = document.getElementById('smartPanel');
+    if (old) old.remove();
+    if (document.getElementById('searchBox').value.trim()) return;
+    if (state.smart.panelEnabled === false && currentTab !== 'reports') return;
+    area.insertAdjacentHTML('afterbegin', buildPanel());
+  }
+
+  window.smartRemindRent = function (id) {
+    const r = state.rents.find(x => x.id === id);
+    if (!r) return;
+    sendWhatsApp(r.phone, `مرحباً ${r.customer}، نذكّركم بإرجاع المعدات المستأجرة (${r.equipName}) لدى ${state.storeName}. شكراً لتعاونكم.`);
+  };
+  window.smartRemindDebt = function (id) {
+    const d = state.debts.find(x => x.id === id);
+    if (!d) return;
+    sendWhatsApp(d.phone, `مرحباً ${d.name}، نذكّركم بوجود مبلغ متبقٍ قدره ${m2(d.amount)} على حسابكم لدى ${state.storeName}. شكراً لتعاونكم.`);
+  };
+  window.smartGoItem = function (id) { openItemModal(id); };
+  window.smartBackupNow = function () { backupToDrive(); };
+
+  window.smartImportDebts = function () {
+    const text = (document.getElementById('smImport').value || '').trim();
+    if (!text) return alert('الصق الحركات أولاً.');
+    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    let added = 0, errors = [];
+    lines.forEach((line, idx) => {
+      const parts = line.split('|').map(p => p.trim());
+      const name = parts[0];
+      const phone = parts[1] || 'لا يوجد';
+      const amount = Math.round(Number(String(parts[2] || '').replace(/,/g, '')) * 100) / 100;
+      const date = parts[3] || getNowDateAnd12Time().full12;
+      const note = parts[4] || '';
+      if (!name || isNaN(amount) || amount === 0) {
+        errors.push(`السطر ${idx + 1}`);
+        return;
+      }
+      let d = state.debts.find(x => x.name.trim() === name);
+      if (!d) {
+        d = { id: Date.now() + idx, name, amount: 0, phone, photo: '', cardColor: '#ffffff', textColor: '#111827', history: [] };
+        state.debts.unshift(d);
+      }
+      if (phone && phone !== 'لا يوجد') d.phone = phone;
+      d.amount += amount;
+      d.history.unshift({
+        type: amount > 0 ? 'دين جديد' : 'استلام دفعة',
+        amount,
+        date,
+        note: note || '',
+        bgColor: '#ffffff'
+      });
+      added++;
+    });
+    save();
+    render();
+    let msg = `تم استيراد ${added} حركة.`;
+    if (errors.length) msg += `\nتعذّر قراءة: ${errors.join('، ')} (تحقق من الصيغة).`;
+    alert(msg);
+  };
+
+  window.smartClearAllDebts = function () {
+    const count = state.debts.length;
+    if (!count) return alert('لا توجد ديون لحذفها.');
+    if (!confirm(`سيتم حذف جميع الديون (${count} حساب) نهائياً.\nهل تريد المتابعة؟`)) return;
+    if (!confirm('تأكيد أخير: لا يمكن التراجع عن هذا الحذف. هل أنت متأكد؟')) return;
+    state.debts = [];
+    save();
+    render();
+    alert('تم حذف جميع الديون.');
+  };
+
+  window.smartSaveThresholds = function () {
+    const v = id => Math.max(0, parseInt(document.getElementById(id).value, 10) || 0);
+    state.smart = {
+      lowStock: v('smLow'),
+      overdueDays: Math.max(1, v('smOver')),
+      debtWarnDays: Math.max(1, v('smDebt')),
+      backupWarnDays: Math.max(1, v('smBackup'))
+    };
+    save();
+    render();
+    alert('تم حفظ حدود التنبيه.');
+  };
+
+  window.smartExportDebts = function () {
+    const rows = [['العميل', 'الهاتف', 'المبلغ المتبقي', 'آخر حركة']];
+    state.debts.forEach(d => rows.push([d.name, d.phone, d.amount, lastDebtDate(d)]));
+    downloadCSV(`ديون-السنبلة-${getTodayLocalDateStr()}.csv`, rows);
+  };
+  window.smartExportRents = function () {
+    const rows = [['المستأجر', 'الهاتف', 'المعدات', 'الحالة', 'تاريخ البدء', 'الأيام', 'المجموع الكلي']];
+    state.rents.forEach(r => rows.push([
+      r.customer, r.phone, r.equipName,
+      r.status === 'active' ? 'مؤجر' : 'مستلم',
+      r.startDate, getEffectiveRentDays(r),
+      computeRentBreakdown(r).grandTotal
+    ]));
+    downloadCSV(`إيجار-السنبلة-${getTodayLocalDateStr()}.csv`, rows);
+  };
+
+  const _saveRent = saveRent;
+  saveRent = function () {
+    const dailies = draftRentItems.length
+      ? draftRentItems.map(x => Number(x.dailyPrice) || 0)
+      : [parseFloat(document.getElementById('rDailyPrice').value) || 0];
+    if (dailies.some(p => p > 0 && p < 100)) {
+      if (!confirm('⚠️ سعر الإيجار اليومي أقل من 100 د.ع. هل تقصد مثلاً 1500 بدلاً من 1.5؟\nاضغط "موافق" للمتابعة كما هو، أو "إلغاء" للتعديل.')) return;
+    }
+    return _saveRent();
+  };
+
+  const _saveDebt = saveNewGlobalDebt;
+  saveNewGlobalDebt = function () {
+    const name = document.getElementById('dName').value.trim();
+    const phone = document.getElementById('dPhone').value.trim();
+    const amount = parseFloat(document.getElementById('dAmount').value) || 0;
+    if (amount <= 0) return alert('أدخل مبلغاً صحيحاً أكبر من صفر.');
+    const byName = name ? state.debts.find(d => d.name.trim() === name) : null;
+    const byPhone = (phone && phone !== 'لا يوجد') ? state.debts.find(d => d.phone === phone) : null;
+    const dup = byName || byPhone;
+    if (dup && !confirm(`يوجد عميل مسجل بنفس ${byName ? 'الاسم' : 'الرقم'}: "${dup.name}".\nاضغط "موافق" لإنشاء حساب منفصل، أو "إلغاء" للرجوع وإضافة الدين لحسابه الحالي.`)) return;
+    return _saveDebt();
+  };
+
+  const _openDebtDetail = openDebtDetail;
+  openDebtDetail = function (id) {
+    _openDebtDetail(id);
+    const d = state.debts.find(x => x.id === id);
+    const box = document.getElementById('ddHistoryList');
+    if (!d || !box) return;
+    const hist = d.history || [];
+    const fmt = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    box.innerHTML = hist.map((h, idx) => {
+      const after = hist.slice(idx).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const isPay = Number(h.amount) < 0;
+      const title = (h.note && String(h.note).trim()) ? String(h.note).trim() : 'بدون تفاصيل';
+      const bg = (h.bgColor && h.bgColor !== '#ffffff') ? `background:${h.bgColor};border:1px solid #cbd5e1;` : '';
+      return `<div class="history-item" style="${bg}" onclick="openEditHistory(${d.id}, ${idx})">
+        <div style="flex:1; min-width:0;">
+          <div style="font-weight:bold; font-size:13px;">${e2(title)}</div>
+          <div style="font-size:10px; color:#6b7280; margin-top:2px;">${e2(h.type || '')} · ${e2(formatHistoryDateTime12(h.date))}</div>
+        </div>
+        <div style="text-align:left; white-space:nowrap; margin-right:6px;">
+          <div style="font-weight:bold; color:${isPay ? '#dc2626' : '#2563eb'};">${isPay ? '' : '+'}${fmt(h.amount)} د.ع</div>
+          <div style="font-size:10px; color:#6b7280;">الرصيد: ${fmt(after)}</div>
+        </div>
+      </div>`;
+    }).join('');
+  };
+
+  /* ===== المظهر والعرض ===== */
+  const UI_DEFAULTS = { dtColor: '#7c3aed', mainColor: '#0B2A4A', accentColor: '#F26522', bgColor: '#F4F6F8' };
+  if (!state.ui) state.ui = {};
+  state.ui = Object.assign({}, UI_DEFAULTS, state.ui);
+
+  function applyUIExtras() {
+    const u = state.ui;
+    const root = document.documentElement;
+    root.style.setProperty('--dt-color', u.dtColor);
+    root.style.setProperty('--main-color', u.mainColor);
+    root.style.setProperty('--accent-color', u.accentColor);
+    document.body.style.background = u.bgColor;
+    const hdr = document.querySelector('.header');
+    if (hdr) hdr.style.background = `linear-gradient(135deg, ${u.accentColor} 0%, #F2B21B 50%, ${u.mainColor} 100%)`;
+  }
+  const _applyTheme = applyTheme;
+  applyTheme = function () { _applyTheme(); applyUIExtras(); };
+
+  const uiStyle = document.createElement('style');
+  uiStyle.textContent = `
+    .dt-txt { color: var(--dt-color) !important; }
+    .rent-dates-inline { color: var(--dt-color) !important; }
+    .compact-rent { padding: 8px 10px !important; margin-bottom: 6px !important; }
+    .compact-rent .rent-big-name { font-size: 13px !important; }
+    .compact-rent .rent-dates-inline { font-size: 10px !important; padding: 2px 6px !important; margin-top: 3px !important; }
+    .compact-rent .rent-line-list { gap: 3px !important; }
+    .compact-rent .rent-line-item { font-size: 11px !important; padding: 1px 0 !important; }
+    .compact-rent .rent-line-sub { font-size: 9px !important; }
+    .compact-rent .rent-grand-total-row { font-size: 12px !important; }
+    .compact-rent .rent-sum-divider { margin: 3px 0 !important; }
+  `;
+  document.head.appendChild(uiStyle);
+
+  function moveDetailControlsToBottom(modalId, photoInputId) {
+    const box = document.querySelector(`#${modalId} .modal-box`);
+    if (!box) return;
+    const actions = box.querySelector(':scope > .modal-actions');
+    const toolbar = box.querySelector(':scope > .detail-toolbar');
+    const photoInput = document.getElementById(photoInputId);
+    const photo = photoInput ? photoInput.closest('.form-group') : null;
+    if (!actions) return;
+    if (photo) actions.before(photo);
+    if (toolbar) actions.before(toolbar);
+  }
+  moveDetailControlsToBottom('debtDetailModal', 'ddCameraInput');
+  moveDetailControlsToBottom('rentDetailModal', 'rdCameraInput');
+
+  const ehActions = document.querySelector('#editHistoryModal .modal-actions');
+  if (ehActions && !document.getElementById('ehText')) {
+    ehActions.insertAdjacentHTML('beforebegin', `
+      <div class="form-group">
+        <label>🔤 لون خط الحركة</label>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <input type="color" id="ehText" class="form-control" style="height:38px; width:64px; padding:2px;" value="#111827">
+          <div class="swatch-row" style="margin-top:0;">
+            ${['#111827','#1e40af','#065f46','#92400e','#991b1b'].map(c => `<button type="button" class="swatch-btn" style="background:${c};" onclick="document.getElementById('ehText').value='${c}'"></button>`).join('')}
+          </div>
+        </div>
+      </div>`);
+  }
+
+  const _openEditHistory = openEditHistory;
+  openEditHistory = function (debtId, index) {
+    _openEditHistory(debtId, index);
+    const d = state.debts.find(x => x.id === debtId);
+    const h = d && d.history ? d.history[index] : null;
+    const t = document.getElementById('ehText');
+    if (t) t.value = (h && h.textColor) || '#111827';
+  };
+
+  saveHistoryEdit = function () {
+    const index = document.getElementById('ehIndex').value;
+    const d = state.debts.find(x => x.id === window.currentEditingDebtId);
+    if (!d) return;
+    d.history[index].amount = parseFloat(document.getElementById('ehAmount').value) || 0;
+    d.history[index].note = document.getElementById('ehNote').value.trim();
+    d.history[index].bgColor = document.getElementById('ehColor').value || '#ffffff';
+    d.history[index].textColor = (document.getElementById('ehText') || {}).value || '#111827';
+    let total = 0; d.history.forEach(x => total += (Number(x.amount) || 0));
+    d.amount = total;
+    save(); closeModal('editHistoryModal'); openDebtDetail(d.id); render();
+  };
+
+  const _openDebtDetail2 = openDebtDetail;
+  openDebtDetail = function (id) {
+    _openDebtDetail2(id);
+    const d = state.debts.find(x => x.id === id);
+    const box = document.getElementById('ddHistoryList');
+    if (!d || !box) return;
+    const hist = d.history || [];
+    const fmt = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    box.innerHTML = hist.map((h, idx) => {
+      const after = hist.slice(idx).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const isPay = Number(h.amount) < 0;
+      const title = (h.note && String(h.note).trim()) ? String(h.note).trim() : 'بدون تفاصيل';
+      let style = '';
+      if (h.bgColor && h.bgColor !== '#ffffff') style += `background:${h.bgColor}; border:1px solid #cbd5e1;`;
+      if (h.textColor) style += `color:${h.textColor};`;
+      return `<div class="history-item" style="${style}" onclick="openEditHistory(${d.id}, ${idx})">
+        <div style="flex:1; min-width:0;">
+          <div style="font-weight:bold; font-size:13px;">${e2(title)}</div>
+          <div style="font-size:10px; margin-top:2px;"><span style="color:#6b7280;">${e2(h.type || '')}</span> · <span class="dt-txt">${e2(formatHistoryDateTime12(h.date))}</span></div>
+        </div>
+        <div style="text-align:left; white-space:nowrap; margin-right:6px;">
+          <div style="font-weight:bold; color:${isPay ? '#dc2626' : '#2563eb'};">${isPay ? '' : '+'}${fmt(h.amount)} د.ع</div>
+          <div style="font-size:10px; color:#6b7280;">الرصيد: ${fmt(after)}</div>
+        </div>
+      </div>`;
+    }).join('');
+  };
+
+  buildReturnedRentsHtml = function () {
+    const list = state.rents.filter(r =>
+      r.status === 'returned' &&
+      (r.customer.toLowerCase().includes(returnedSearchQuery) || r.equipName.toLowerCase().includes(returnedSearchQuery))
+    );
+    if (!list.length) return '<p style="text-align:center; color:#6b7280; font-size:12px; padding:10px;">لا توجد عمليات مستلمة مطابقة.</p>';
+    return list.map(r => `
+      <div class="card compact-rent" onclick="openRentDetailModal(${r.id})" style="${getCardStyle(r.cardColor, r.textColor)} border-right:3px solid #059669; opacity:0.95;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div class="rent-big-name">${e2(r.customer)}</div>
+          <span style="background:#d1fae5; color:#065f46; padding:2px 8px; border-radius:8px; font-size:10px; font-weight:bold;">مستلم</span>
+        </div>
+        <div class="rent-dates-inline">${e2(formatRentStartDisplay(r))}<br>${e2(formatRentReturnDisplay(r))}</div>
+        ${renderRentCardBreakdownHtml(r, true)}
+      </div>`).join('');
+  };
+
+  function buildUICard() {
+    const u = state.ui;
+    return `
+      <div id="uiCard" class="card" style="cursor:default; border:1px solid #c4b5fd;">
+        <b style="font-size:14px;">🎛️ المظهر والعرض</b>
+        <div class="switch-row" style="margin-top:10px;">
+          <label for="uiPanelOn" style="margin:0; cursor:pointer;">🧠 تفعيل اللوحة الذكية</label>
+          <input type="checkbox" id="uiPanelOn" ${state.smart.panelEnabled !== false ? 'checked' : ''}>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <div class="form-group"><label>لون التاريخ والوقت</label><input type="color" id="uiDt" class="form-control" value="${u.dtColor}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>لون الخلفية</label><input type="color" id="uiBg" class="form-control" value="${u.bgColor}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>اللون الرئيسي</label><input type="color" id="uiMain" class="form-control" value="${u.mainColor}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>لون التمييز</label><input type="color" id="uiAccent" class="form-control" value="${u.accentColor}" style="height:38px; padding:2px;"></div>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-green" style="flex:1;" onclick="smartSaveUI()">💾 حفظ المظهر</button>
+          <button class="btn btn-gray" style="flex:1;" onclick="smartResetUI()">↩️ الافتراضي</button>
+        </div>
+        <div style="font-size:11px; color:#6b7280; margin-top:6px;">خط التطبيق وحجمه في "التحكم في الخط" أسفل هذه الصفحة.</div>
+      </div>`;
+  }
+  function injectUICard() {
+    const area = document.getElementById('mainContent');
+    const old = document.getElementById('uiCard');
+    if (old) old.remove();
+    if (!area || currentTab !== 'reports' || document.getElementById('searchBox').value.trim()) return;
+    area.insertAdjacentHTML('afterbegin', buildUICard());
+  }
+
+  window.smartSaveUI = function () {
+    state.ui = {
+      dtColor: document.getElementById('uiDt').value,
+      bgColor: document.getElementById('uiBg').value,
+      mainColor: document.getElementById('uiMain').value,
+      accentColor: document.getElementById('uiAccent').value
+    };
+    state.smart.panelEnabled = document.getElementById('uiPanelOn').checked;
+    save();
+    render();
+    alert('تم حفظ إعدادات المظهر.');
+  };
+  window.smartResetUI = function () {
+    if (!confirm('إعادة الألوان والمظهر إلى الافتراضي؟')) return;
+    state.ui = Object.assign({}, UI_DEFAULTS);
+    state.smart.panelEnabled = true;
+    save();
+    render();
+  };
+
+  applyUIExtras();
+
+  /* ===== أحجام الخطوط، شريط الاسم ثلاثي الأبعاد، حذف سريع من البحث ===== */
+  if (!state.ui) state.ui = {};
+  state.ui.sizes = Object.assign({ act: 11, form: 14, hist: 14 }, state.ui.sizes || {});
+
+  function applySizes() {
+    const z = Object.assign({ act: 11, form: 14, hist: 14 }, (state.ui && state.ui.sizes) || {});
+    const root = document.documentElement;
+    root.style.setProperty('--sz-act', z.act + 'px');
+    root.style.setProperty('--sz-form', z.form + 'px');
+    root.style.setProperty('--sz-hist', z.hist + 'px');
+  }
+  const _applyTheme3 = applyTheme;
+  applyTheme = function () { _applyTheme3(); applySizes(); };
+
+  const sizeStyle = document.createElement('style');
+  sizeStyle.textContent = `
+    .hist-title { font-size: var(--sz-hist) !important; font-weight: bold; }
+    #debtDetailModal .form-control { font-size: var(--sz-form) !important; }
+    #debtDetailModal #ddCustomerBalance { font-size: calc(var(--sz-form) * 1.5) !important; }
+    #debtDetailModal button[onclick="addDebtAmount()"],
+    #debtDetailModal button[onclick="payDebtAmount()"] { font-size: var(--sz-act) !important; padding: 6px 8px !important; }
+    .name-3d { display: inline-block; color: #fff; padding: 4px 12px; border-radius: 12px; font-weight: bold; font-size: 14px; text-shadow: 0 1px 2px rgba(0,0,0,.35); }
+  `;
+  document.head.appendChild(sizeStyle);
+
+  const nameBoxEl = document.getElementById('ddCustomerName').parentElement.parentElement;
+  nameBoxEl.insertAdjacentHTML('afterend', `
+    <div id="ddTagBox" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:10px; margin-bottom:10px;">
+      <div style="font-size:12px; font-weight:bold; margin-bottom:6px;">🏷️ شكل شريط الاسم</div>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <input type="color" id="ddTagColor" class="form-control" style="height:38px; width:64px; padding:2px;" value="#1d4ed8">
+        <input type="text" id="ddTagEmoji" class="form-control" placeholder="إيموجي" maxlength="4" style="width:90px;">
+        <button type="button" class="btn btn-green" style="font-size:12px;" onclick="saveDebtTag()">حفظ</button>
+      </div>
+      <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:6px;">
+        ${['⭐','✅','🔥','💰','⚠️','😊','👷','🏠'].map(e => `<button type="button" class="btn btn-gray" style="padding:3px 6px;" onclick="document.getElementById('ddTagEmoji').value='${e}'">${e}</button>`).join('')}
+      </div>
+    </div>`);
+
+  function renderDebtHistoryList(d) {
+    const hist = d.history || [];
+    const fmt = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    return hist.map((h, idx) => {
+      const after = hist.slice(idx).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const isPay = Number(h.amount) < 0;
+      const title = (h.note && String(h.note).trim()) ? String(h.note).trim() : 'بدون تفاصيل';
+      let style = '';
+      if (h.bgColor && h.bgColor !== '#ffffff') style += `background:${h.bgColor}; border:1px solid #cbd5e1;`;
+      if (h.textColor) style += `color:${h.textColor};`;
+      return `<div class="history-item" style="${style}" onclick="openEditHistory(${d.id}, ${idx})">
+        <div style="flex:1; min-width:0;">
+          <div class="hist-title">${e2(title)}</div>
+          <div style="font-size:10px; margin-top:2px;"><span style="color:#6b7280;">${e2(h.type || '')}</span> · <span class="dt-txt">${e2(formatHistoryDateTime12(h.date))}</span></div>
+        </div>
+        <div style="text-align:left; white-space:nowrap; margin-right:6px;">
+          <div style="font-weight:bold; color:${isPay ? '#dc2626' : '#2563eb'};">${isPay ? '' : '+'}${fmt(h.amount)} د.ع</div>
+          <div style="font-size:10px; color:#6b7280;">الرصيد: ${fmt(after)}</div>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  const _openDebtDetail4 = openDebtDetail;
+  openDebtDetail = function (id) {
+    _openDebtDetail4(id);
+    const d = state.debts.find(x => x.id === id);
+    if (!d) return;
+    const box = document.getElementById('ddHistoryList');
+    if (box) box.innerHTML = renderDebtHistoryList(d);
+    const c = document.getElementById('ddTagColor');
+    if (c) c.value = d.tagColor || '#1d4ed8';
+    const em = document.getElementById('ddTagEmoji');
+    if (em) em.value = d.tagEmoji || '';
+  };
+
+  window.saveDebtTag = function () {
+    const id = Number(document.getElementById('ddCustomerId').value);
+    const d = state.debts.find(x => x.id === id);
+    if (!d) return;
+    d.tagColor = document.getElementById('ddTagColor').value || '#1d4ed8';
+    d.tagEmoji = document.getElementById('ddTagEmoji').value.trim();
+    save();
+    render();
+    alert('تم حفظ شكل الاسم.');
+  };
+
+  function quickDelete(kind, id) {
+    const label = kind === 'debt' ? 'الدين' : (kind === 'item' ? 'الصنف' : 'الإيجار');
+    if (!confirm(`حذف ${label} نهائياً؟`)) return;
+    if (kind === 'debt') state.debts = state.debts.filter(x => x.id !== id);
+    else if (kind === 'item') state.items = state.items.filter(x => x.id !== id);
+    else state.rents = state.rents.filter(x => x.id !== id);
+    save();
+    render();
+  }
+
+  function addSearchDeleteButtons(area) {
+    area.querySelectorAll('[onclick^="openDebtDetail("],[onclick^="openItemModal("],[onclick^="openRentDetailModal("]').forEach(card => {
+      if (card.querySelector(':scope > .quick-del')) return;
+      const on = card.getAttribute('onclick') || '';
+      const m = on.match(/\((\d+)\)/);
+      if (!m) return;
+      const kind = on.startsWith('openDebtDetail') ? 'debt' : (on.startsWith('openItemModal') ? 'item' : 'rent');
+      const id = Number(m[1]);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'quick-del';
+      btn.textContent = '×';
+      btn.title = 'حذف';
+      btn.style.cssText = 'float:left; margin:0 6px 0 0; background:#dc2626; color:#fff; border:none; border-radius:50%; width:26px; height:26px; font-size:16px; font-weight:bold; cursor:pointer; line-height:1;';
+      btn.onclick = e => { e.stopPropagation(); quickDelete(kind, id); };
+      card.insertBefore(btn, card.firstChild);
+    });
+  }
+
+  function shade(hex, pct) {
+    const n = parseInt(String(hex).replace('#', ''), 16);
+    let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    const t = pct < 0 ? 0 : 255, p = Math.abs(pct);
+    r = Math.round((t - r) * p + r);
+    g = Math.round((t - g) * p + g);
+    b = Math.round((t - b) * p + b);
+    return '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('');
+  }
+
+  function decorateDebtNames(area) {
+    area.querySelectorAll('[onclick^="openDebtDetail("]').forEach(card => {
+      const m = (card.getAttribute('onclick') || '').match(/\((\d+)\)/);
+      const d = m ? state.debts.find(x => x.id === Number(m[1])) : null;
+      const nameEl = card.querySelector('.clickable-name');
+      if (!d || !nameEl) return;
+      const color = d.tagColor || '#1d4ed8';
+      const span = document.createElement('span');
+      span.className = 'name-3d';
+      span.style.background = `linear-gradient(160deg, ${shade(color, 0.25)} 0%, ${color} 55%, ${shade(color, -0.25)} 100%)`;
+      span.style.boxShadow = `0 4px 0 ${shade(color, -0.4)}, 0 6px 12px rgba(0,0,0,.25)`;
+      span.textContent = (d.tagEmoji ? d.tagEmoji + ' ' : '') + d.name;
+      nameEl.replaceWith(span);
+    });
+  }
+
+  function postRenderEnhance() {
+    const area = document.getElementById('mainContent');
+    if (!area) return;
+    const q = document.getElementById('searchBox').value.trim();
+    if (q) addSearchDeleteButtons(area);
+    else if (currentTab === 'debts') decorateDebtNames(area);
+  }
+
+  const _r0 = render;
+  render = function () { _r0(); postRenderEnhance(); };
+
+  function buildSizeCard() {
+    const z = Object.assign({ act: 11, form: 14, hist: 14 }, state.ui.sizes || {});
+    return `
+      <div id="uiSizeCard" class="card" style="cursor:default; border:1px solid #c4b5fd;">
+        <b style="font-size:14px;">📐 أحجام الخطوط في تفاصيل الدين</b>
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin-top:8px;">
+          <div class="form-group"><label>أزرار دين/دفعة</label><input type="number" id="szAct" class="form-control" min="8" max="22" value="${z.act}"></div>
+          <div class="form-group"><label>المبلغ والملاحظة والمتبقي</label><input type="number" id="szForm" class="form-control" min="10" max="26" value="${z.form}"></div>
+          <div class="form-group"><label>تفاصيل الحركة</label><input type="number" id="szHist" class="form-control" min="10" max="26" value="${z.hist}"></div>
+        </div>
+        <button class="btn btn-green" style="width:100%;" onclick="smartSaveUI()">💾 حفظ الأحجام والمظهر</button>
+      </div>`;
+  }
+
+  injectUICard = function () {
+    const area = document.getElementById('mainContent');
+    ['uiCard', 'uiSizeCard'].forEach(id => { const el = document.getElementById(id); if (el) el.remove(); });
+    if (!area || currentTab !== 'reports' || document.getElementById('searchBox').value.trim()) return;
+    area.insertAdjacentHTML('afterbegin', buildUICard() + buildSizeCard());
+  };
+
+  window.smartSaveUI = function () {
+    const val = (id, def) => { const el = document.getElementById(id); return el ? el.value : def; };
+    const z = state.ui.sizes || {};
+    state.ui = {
+      dtColor: val('uiDt', state.ui.dtColor),
+      bgColor: val('uiBg', state.ui.bgColor),
+      mainColor: val('uiMain', state.ui.mainColor),
+      accentColor: val('uiAccent', state.ui.accentColor),
+      sizes: {
+        act: Math.max(8, Math.min(22, parseInt(val('szAct', z.act), 10) || 11)),
+        form: Math.max(10, Math.min(26, parseInt(val('szForm', z.form), 10) || 14)),
+        hist: Math.max(10, Math.min(26, parseInt(val('szHist', z.hist), 10) || 14))
+      }
+    };
+    const pe = document.getElementById('uiPanelOn');
+    if (pe) state.smart.panelEnabled = pe.checked;
+    save();
+    render();
+    alert('تم حفظ إعدادات المظهر والأحجام.');
+  };
+
+  applySizes();
+
+  /* ===== الدفعة الرابعة: صيغ العرض، التلوين التبادلي، مسح البحث ===== */
+  const PRESET_LABELS = { flat: 'مسطح', '3d': 'ثلاثي الأبعاد', glass: 'زجاجي', neon: 'نيون', emboss: 'بارز' };
+  const STYLE_DEFAULTS = { names: '3d', cards: '3d', hist: '3d', nums: '3d', sections: 'flat' };
+  function styles() {
+    return Object.assign({}, STYLE_DEFAULTS, (state.ui && state.ui.styles) || {});
+  }
+  if (!state.ui) state.ui = {};
+  state.ui.styles = styles();
+  if (state.ui.altColors === undefined) state.ui.altColors = true;
+
+  const presetStyle = document.createElement('style');
+  presetStyle.textContent = `
+    .t-card.p-3d { box-shadow: 0 6px 0 #cbd5e1, 0 10px 18px rgba(0,0,0,.18) !important; transform: translateY(-2px); }
+    .t-card.p-glass { background: rgba(255,255,255,.55) !important; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,.8) !important; }
+    .t-card.p-neon { border: 1px solid #22d3ee !important; box-shadow: 0 0 12px rgba(34,211,238,.55) !important; }
+    .t-card.p-emboss { box-shadow: inset 2px 2px 5px rgba(0,0,0,.08), inset -2px -2px 5px rgba(255,255,255,.9) !important; }
+
+    .t-hist.p-3d { box-shadow: 0 4px 0 rgba(0,0,0,.12), 0 6px 10px rgba(0,0,0,.12); }
+    .t-hist.p-glass { backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); background-color: rgba(255,255,255,.5) !important; }
+    .t-hist.p-neon { box-shadow: 0 0 8px rgba(168,85,247,.5); border-color: #a855f7 !important; }
+    .t-hist.p-emboss { box-shadow: inset 1px 1px 3px rgba(0,0,0,.08), inset -1px -1px 3px rgba(255,255,255,.9); }
+
+    .t-num.p-3d { display: inline-block; padding: 2px 8px; border-radius: 8px; background: #fff; box-shadow: 0 3px 0 rgba(0,0,0,.15); }
+    .t-num.p-glass { display: inline-block; padding: 2px 8px; border-radius: 8px; background: rgba(255,255,255,.5); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+    .t-num.p-neon { text-shadow: 0 0 6px currentColor; }
+    .t-num.p-emboss { display: inline-block; padding: 2px 8px; border-radius: 8px; box-shadow: inset 1px 1px 2px rgba(0,0,0,.1), inset -1px -1px 2px rgba(255,255,255,.9); }
+
+    .t-sec.p-3d { box-shadow: 0 3px 0 rgba(0,0,0,.2); }
+    .t-sec.p-glass { background: rgba(255,255,255,.5) !important; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+    .t-sec.p-neon { box-shadow: 0 0 8px rgba(34,211,238,.6); border-color: #22d3ee !important; }
+    .t-sec.p-emboss { box-shadow: inset 1px 1px 3px rgba(0,0,0,.1); }
+
+    .t-name { display: inline-block; padding: 4px 12px; border-radius: 12px; font-weight: bold; font-size: 14px; }
+    .t-name.p-3d, .t-name.p-flat { color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.3); }
+    .t-name.p-glass { background: rgba(255,255,255,.35); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); border: 1px solid rgba(255,255,255,.7); color: #111827; }
+    .t-name.p-neon { background: transparent; border: 2px solid currentColor; text-shadow: 0 0 8px currentColor; }
+    .t-name.p-emboss { background: #e5e7eb; color: #111827; box-shadow: inset 2px 2px 4px rgba(0,0,0,.12), inset -2px -2px 4px rgba(255,255,255,.9); }
+  `;
+  document.head.appendChild(presetStyle);
+
+  const searchBoxEl = document.getElementById('searchBox');
+  searchBoxEl.parentElement.style.position = 'relative';
+  searchBoxEl.style.paddingLeft = '40px';
+  searchBoxEl.insertAdjacentHTML('afterend', `<button id="sbClear" type="button" title="مسح البحث" style="position:absolute; left:22px; top:50%; transform:translateY(-50%); background:#dc2626; color:#fff; border:none; border-radius:50%; width:26px; height:26px; font-size:15px; font-weight:bold; cursor:pointer; display:none; line-height:1;">×</button>`);
+  document.getElementById('sbClear').onclick = function () {
+    searchBoxEl.value = '';
+    render();
+    searchBoxEl.focus();
+  };
+
+  renderDebtHistoryList = function (d) {
+    const hist = d.history || [];
+    const S = styles();
+    const fmt = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    return hist.map((h, idx) => {
+      const after = hist.slice(idx).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const isPay = Number(h.amount) < 0;
+      const title = (h.note && String(h.note).trim()) ? String(h.note).trim() : 'بدون تفاصيل';
+      const seq = hist.length - 1 - idx;
+      let style = '';
+      if (h.bgColor && h.bgColor !== '#ffffff') {
+        style += `background:${h.bgColor}; border:1px solid #cbd5e1;`;
+      } else if (state.ui.altColors !== false) {
+        const pal = seq % 2 === 0
+          ? { bg: '#dcfce7', bd: '#86efac', tx: '#14532d' }
+          : { bg: '#dbeafe', bd: '#93c5fd', tx: '#1e3a8a' };
+        style += `background:${pal.bg}; border:1px solid ${pal.bd};`;
+        if (!h.textColor) style += `color:${pal.tx};`;
+      }
+      if (h.textColor) style += `color:${h.textColor};`;
+      return `<div class="history-item t-hist p-${S.hist}" style="${style}" onclick="openEditHistory(${d.id}, ${idx})">
+        <div style="flex:1; min-width:0;">
+          <div class="hist-title">${e2(title)}</div>
+          <div style="font-size:10px; margin-top:2px;"><span style="color:#6b7280;">${e2(h.type || '')}</span> · <span class="dt-txt">${e2(formatHistoryDateTime12(h.date))}</span></div>
+        </div>
+        <div style="text-align:left; white-space:nowrap; margin-right:6px;">
+          <div style="font-weight:bold; color:${isPay ? '#dc2626' : '#2563eb'};">${isPay ? '' : '+'}${fmt(h.amount)} د.ع</div>
+          <div style="font-size:10px; color:#6b7280;">الرصيد: ${fmt(after)}</div>
+        </div>
+      </div>`;
+    }).join('');
+  };
+
+  decorateDebtNames = function (area) {
+    const S = styles();
+    area.querySelectorAll('[onclick^="openDebtDetail("]').forEach(card => {
+      const m = (card.getAttribute('onclick') || '').match(/\((\d+)\)/);
+      const d = m ? state.debts.find(x => x.id === Number(m[1])) : null;
+      const nameEl = card.querySelector('.clickable-name');
+      if (!d || !nameEl) return;
+      const color = d.tagColor || '#1d4ed8';
+      const span = document.createElement('span');
+      span.className = 't-name p-' + S.names;
+      span.textContent = (d.tagEmoji ? d.tagEmoji + ' ' : '') + d.name;
+      if (S.names === '3d') {
+        span.style.background = `linear-gradient(160deg, ${shade(color, 0.25)} 0%, ${color} 55%, ${shade(color, -0.25)} 100%)`;
+        span.style.boxShadow = `0 4px 0 ${shade(color, -0.4)}, 0 6px 12px rgba(0,0,0,.25)`;
+      } else if (S.names === 'flat') {
+        span.style.background = color;
+      } else if (S.names === 'neon') {
+        span.style.color = color;
+        span.style.borderColor = color;
+      }
+      nameEl.replaceWith(span);
+    });
+  };
+
+  function renameSearchLabels(area) {
+    area.querySelectorAll('[onclick^="openDebtDetail("] .clickable-name').forEach(el => {
+      if (el.textContent.startsWith('مدين:')) el.textContent = el.textContent.replace('مدين:', 'عليه:');
+    });
+  }
+
+  function tagStyles(area, q) {
+    const S = styles();
+    area.querySelectorAll('[onclick^="openDebtDetail("],[onclick^="openItemModal("],[onclick^="openRentDetailModal("]').forEach(card => {
+      if (card.classList.contains('card')) card.classList.add('t-card', 'p-' + S.cards);
+    });
+    area.querySelectorAll('.sec-chip').forEach(c => c.classList.add('t-sec', 'p-' + S.sections));
+    if (!q) {
+      area.querySelectorAll('[onclick^="openDebtDetail("]').forEach(card => {
+        card.querySelectorAll('span[style*="font-size:11px"], div[style*="var(--price-color)"]').forEach(el => {
+          el.classList.add('t-num', 'p-' + S.nums);
+        });
+      });
+    }
+  }
+
+  postRenderEnhance = function () {
+    const area = document.getElementById('mainContent');
+    if (!area) return;
+    const q = searchBoxEl.value.trim();
+    const sb = document.getElementById('sbClear');
+    if (sb) sb.style.display = q ? 'block' : 'none';
+    if (q) renameSearchLabels(area);
+    if (!q && currentTab === 'debts') decorateDebtNames(area);
+    tagStyles(area, q);
+  };
+
+  function buildStyleCard() {
+    const S = styles();
+    const opts = cur => Object.keys(PRESET_LABELS).map(k => `<option value="${k}" ${k === cur ? 'selected' : ''}>${PRESET_LABELS[k]}</option>`).join('');
+    return `
+      <div id="uiStyleCard" class="card" style="cursor:default; border:1px solid #c4b5fd;">
+        <b style="font-size:14px;">🎨 صيغة العرض لكل عنصر</b>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
+          <div class="form-group"><label>الأسماء (الشريط)</label><select id="stNames" class="form-control">${opts(S.names)}</select></div>
+          <div class="form-group"><label>البطاقات (المستطيل)</label><select id="stCards" class="form-control">${opts(S.cards)}</select></div>
+          <div class="form-group"><label>الحركات</label><select id="stHist" class="form-control">${opts(S.hist)}</select></div>
+          <div class="form-group"><label>الأرقام (المبلغ والهاتف)</label><select id="stNums" class="form-control">${opts(S.nums)}</select></div>
+          <div class="form-group"><label>الأقسام</label><select id="stSec" class="form-control">${opts(S.sections)}</select></div>
+        </div>
+        <div class="switch-row" style="margin-top:6px;">
+          <label for="stAlt" style="margin:0; cursor:pointer;">🔁 تلوين الحركات بالتبادل (أخضر، أزرق)</label>
+          <input type="checkbox" id="stAlt" ${state.ui.altColors !== false ? 'checked' : ''}>
+        </div>
+      </div>`;
+  }
+
+  injectUICard = function () {
+    const area = document.getElementById('mainContent');
+    ['uiCard', 'uiSizeCard', 'uiStyleCard'].forEach(id => { const el = document.getElementById(id); if (el) el.remove(); });
+    if (!area || currentTab !== 'reports' || searchBoxEl.value.trim()) return;
+    area.insertAdjacentHTML('afterbegin', buildUICard() + buildSizeCard() + buildStyleCard());
+  };
+
+  window.smartSaveUI = function () {
+    const val = (id, def) => { const el = document.getElementById(id); return el ? el.value : def; };
+    const chk = (id, def) => { const el = document.getElementById(id); return el ? el.checked : def; };
+    const z = state.ui.sizes || {};
+    const S = styles();
+    state.ui = Object.assign({}, state.ui, {
+      dtColor: val('uiDt', state.ui.dtColor),
+      bgColor: val('uiBg', state.ui.bgColor),
+      mainColor: val('uiMain', state.ui.mainColor),
+      accentColor: val('uiAccent', state.ui.accentColor),
+      sizes: {
+        act: Math.max(8, Math.min(22, parseInt(val('szAct', z.act), 10) || 11)),
+        form: Math.max(10, Math.min(26, parseInt(val('szForm', z.form), 10) || 14)),
+        hist: Math.max(10, Math.min(26, parseInt(val('szHist', z.hist), 10) || 14))
+      },
+      styles: {
+        names: val('stNames', S.names),
+        cards: val('stCards', S.cards),
+        hist: val('stHist', S.hist),
+        nums: val('stNums', S.nums),
+        sections: val('stSec', S.sections)
+      },
+      altColors: chk('stAlt', state.ui.altColors !== false)
+    });
+    const pe = document.getElementById('uiPanelOn');
+    if (pe) state.smart.panelEnabled = pe.checked;
+    save();
+    render();
+    alert('تم حفظ إعدادات المظهر وصيغ العرض.');
+  };
+
+  applySizes();
+
+  /* ===== الدفعة الخامسة: ألوان البطاقات، تمييز البحث، أحجام إضافية، صيغ إضافية ===== */
+  PRESET_LABELS.soft = 'ناعم';
+  PRESET_LABELS.gradient = 'متدرج';
+
+  const clampNum = (x, lo, hi, def) => { const n = parseInt(x, 10); return isNaN(n) ? def : Math.max(lo, Math.min(hi, n)); };
+
+  const extraStyle = document.createElement('style');
+  extraStyle.textContent = `
+    .t-card.p-soft { box-shadow: 0 2px 4px rgba(0,0,0,.04), 0 8px 20px rgba(0,0,0,.08) !important; border-radius: 20px !important; }
+    .t-card.p-gradient { border: 2px solid transparent !important; border-image: linear-gradient(135deg,#f472b6,#60a5fa,#34d399) 1; }
+    .t-hist.p-soft { box-shadow: 0 2px 8px rgba(0,0,0,.06); }
+    .t-hist.p-gradient { border: 2px solid transparent !important; border-image: linear-gradient(135deg,#f472b6,#60a5fa,#34d399) 1; }
+    .t-num.p-soft { display: inline-block; padding: 2px 8px; border-radius: 12px; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.1); }
+    .t-num.p-gradient { display: inline-block; padding: 2px 8px; border-radius: 12px; background: linear-gradient(90deg,#f472b6,#60a5fa); color: #fff !important; }
+    .t-sec.p-soft { box-shadow: 0 2px 6px rgba(0,0,0,.08); }
+    .t-sec.p-gradient { background: linear-gradient(90deg,#f472b6,#60a5fa) !important; color: #fff !important; border-color: transparent !important; }
+    .t-name.p-soft { background: #e0e7ff; color: #3730a3; box-shadow: 0 2px 6px rgba(55,48,163,.2); }
+    .t-name.p-gradient { background: linear-gradient(90deg,#f472b6,#60a5fa,#34d399); color: #fff; }
+    .t-amt { font-size: var(--sz-num) !important; }
+    .t-name { font-size: var(--sz-name) !important; }
+    .sl-label { font-weight: bold; color: #6b7280; }
+  `;
+  document.head.appendChild(extraStyle);
+
+  applySizes = function () {
+    const z = Object.assign({ act: 11, form: 14, hist: 14, num: 16, name: 14 }, (state.ui && state.ui.sizes) || {});
+    const root = document.documentElement;
+    root.style.setProperty('--sz-act', z.act + 'px');
+    root.style.setProperty('--sz-form', z.form + 'px');
+    root.style.setProperty('--sz-hist', z.hist + 'px');
+    root.style.setProperty('--sz-num', z.num + 'px');
+    root.style.setProperty('--sz-name', z.name + 'px');
+  };
+
+  // نقل شريط الاسم ولون المستطيل إلى الأسفل
+  const tagBoxEl = document.getElementById('ddTagBox');
+  tagBoxEl.insertAdjacentHTML('beforeend', `
+    <div style="display:flex; gap:8px; align-items:center; margin-top:8px;">
+      <span style="font-size:12px; font-weight:bold;">🎨 لون المستطيل</span>
+      <input type="color" id="ddCardBg" value="#ffffff" style="height:36px; width:64px; padding:2px;">
+      <button type="button" class="btn btn-gray" style="font-size:11px;" onclick="document.getElementById('ddCardBg').value='#ffffff'">بدون لون</button>
+    </div>`);
+  const dActionsEl = document.querySelector('#debtDetailModal .modal-box > .modal-actions');
+  if (dActionsEl) dActionsEl.before(tagBoxEl);
+
+  const _openDebtDetail5 = openDebtDetail;
+  openDebtDetail = function (id) {
+    _openDebtDetail5(id);
+    const d = state.debts.find(x => x.id === id);
+    const bgEl = document.getElementById('ddCardBg');
+    if (d && bgEl) bgEl.value = d.cardBg || '#ffffff';
+  };
+
+  window.saveDebtTag = function () {
+    const id = Number(document.getElementById('ddCustomerId').value);
+    const d = state.debts.find(x => x.id === id);
+    if (!d) return;
+    d.tagColor = document.getElementById('ddTagColor').value || '#1d4ed8';
+    d.tagEmoji = document.getElementById('ddTagEmoji').value.trim();
+    d.cardBg = document.getElementById('ddCardBg').value || '#ffffff';
+    save();
+    render();
+    alert('تم حفظ شكل الاسم واللون.');
+  };
+
+  // تمييز نتائج البحث
+  function isBoundary(ch) { return !ch || /[\s|:.,،()\-\/]/.test(ch); }
+
+  function highlightSearch(area, q) {
+    const h = Object.assign({ color: '#dc2626', wordColor: '#16a34a', wordSize: 18 }, state.ui.search || {});
+    const qn = q.toLowerCase();
+    area.querySelectorAll('[onclick^="openDebtDetail("],[onclick^="openItemModal("],[onclick^="openRentDetailModal("]').forEach(card => {
+      const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      let n;
+      while ((n = walker.nextNode())) {
+        if (n.parentElement && n.parentElement.classList.contains('sl-label')) continue;
+        if (n.nodeValue.toLowerCase().includes(qn)) nodes.push(n);
+      }
+      nodes.forEach(node => {
+        const text = node.nodeValue;
+        const lower = text.toLowerCase();
+        const frag = document.createDocumentFragment();
+        let pos = 0, idx;
+        while ((idx = lower.indexOf(qn, pos)) !== -1) {
+          frag.appendChild(document.createTextNode(text.slice(pos, idx)));
+          const whole = isBoundary(text.charAt(idx - 1)) && isBoundary(text.charAt(idx + qn.length));
+          const span = document.createElement('span');
+          span.textContent = text.slice(idx, idx + qn.length);
+          span.style.cssText = whole
+            ? `color:${h.wordColor}; font-weight:900; font-size:${h.wordSize}px;`
+            : `color:${h.color}; font-weight:bold;`;
+          frag.appendChild(span);
+          pos = idx + qn.length;
+        }
+        frag.appendChild(document.createTextNode(text.slice(pos)));
+        node.parentNode.replaceChild(frag, node);
+      });
+    });
+  }
+
+  renameSearchLabels = function (area) {
+    area.querySelectorAll('[onclick^="openDebtDetail("] .clickable-name').forEach(el => {
+      const txt = el.textContent;
+      if (!txt.startsWith('مدين:')) return;
+      const rest = txt.replace(/^مدين:\s*/, '');
+      el.textContent = '';
+      const lab = document.createElement('span');
+      lab.className = 'sl-label';
+      lab.textContent = 'عليه: ';
+      el.appendChild(lab);
+      el.appendChild(document.createTextNode(rest));
+    });
+  };
+
+  tagStyles = function (area, q) {
+    const S = styles();
+    const defBg = state.ui.cardBg && state.ui.cardBg !== '#ffffff' ? state.ui.cardBg : '';
+    area.querySelectorAll('[onclick^="openDebtDetail("],[onclick^="openItemModal("],[onclick^="openRentDetailModal("]').forEach(card => {
+      if (!card.classList.contains('card')) return;
+      card.classList.add('t-card', 'p-' + S.cards);
+      const on = card.getAttribute('onclick') || '';
+      let bg = defBg;
+      if (on.startsWith('openDebtDetail(')) {
+        const m = on.match(/\((\d+)\)/);
+        const d = m ? state.debts.find(x => x.id === Number(m[1])) : null;
+        if (d && d.cardBg && d.cardBg !== '#ffffff') bg = d.cardBg;
+      }
+      if (bg) card.style.background = bg;
+    });
+    area.querySelectorAll('.sec-chip').forEach(c => c.classList.add('t-sec', 'p-' + S.sections));
+    if (!q) {
+      area.querySelectorAll('[onclick^="openDebtDetail("]').forEach(card => {
+        card.querySelectorAll('div[style*="var(--price-color)"]').forEach(el => el.classList.add('t-num', 't-amt', 'p-' + S.nums));
+        card.querySelectorAll('span[style*="font-size:11px"]').forEach(el => el.classList.add('t-num', 'p-' + S.nums));
+      });
+    }
+  };
+
+  postRenderEnhance = function () {
+    const area = document.getElementById('mainContent');
+    if (!area) return;
+    const q = searchBoxEl.value.trim();
+    const sb = document.getElementById('sbClear');
+    if (sb) sb.style.display = q ? 'block' : 'none';
+    if (q) {
+      renameSearchLabels(area);
+      highlightSearch(area, q);
+    } else if (currentTab === 'debts') {
+      decorateDebtNames(area);
+    }
+    tagStyles(area, q);
+  };
+
+  function buildSizeCard2() {
+    const z = Object.assign({ act: 11, form: 14, hist: 14, num: 16, name: 14 }, state.ui.sizes || {});
+    const f = (label, id, val, lo, hi) => `<div class="form-group"><label>${label}</label><input type="number" id="${id}" class="form-control" min="${lo}" max="${hi}" value="${val}"></div>`;
+    return `
+      <div id="uiSizeCard" class="card" style="cursor:default; border:1px solid #c4b5fd;">
+        <b style="font-size:14px;">📐 الأحجام</b>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
+          ${f('أزرار دين/دفعة', 'szAct', z.act, 8, 22)}
+          ${f('المبلغ والملاحظة والمتبقي', 'szForm', z.form, 10, 26)}
+          ${f('تفاصيل الحركة', 'szHist', z.hist, 10, 26)}
+          ${f('حجم السعر (المبلغ)', 'szNum', z.num, 10, 30)}
+          ${f('حجم الاسم (الشريط)', 'szName', z.name, 10, 26)}
+        </div>
+        <button class="btn btn-green" style="width:100%;" onclick="smartSaveUI()">💾 حفظ الأحجام</button>
+      </div>`;
+  }
+
+  function buildStyleCard2() {
+    const S = styles();
+    const opts = cur => Object.keys(PRESET_LABELS).map(k => `<option value="${k}" ${k === cur ? 'selected' : ''}>${PRESET_LABELS[k]}</option>`).join('');
+    return `
+      <div id="uiStyleCard" class="card" style="cursor:default; border:1px solid #c4b5fd;">
+        <b style="font-size:14px;">🎨 صيغة العرض والألوان</b>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
+          <div class="form-group"><label>الأسماء (الشريط)</label><select id="stNames" class="form-control">${opts(S.names)}</select></div>
+          <div class="form-group"><label>البطاقات (المستطيل)</label><select id="stCards" class="form-control">${opts(S.cards)}</select></div>
+          <div class="form-group"><label>الحركات</label><select id="stHist" class="form-control">${opts(S.hist)}</select></div>
+          <div class="form-group"><label>الأرقام</label><select id="stNums" class="form-control">${opts(S.nums)}</select></div>
+          <div class="form-group"><label>الأقسام</label><select id="stSec" class="form-control">${opts(S.sections)}</select></div>
+          <div class="form-group"><label>لون البطاقات الافتراضي</label><input type="color" id="uiCardBg" class="form-control" value="${state.ui.cardBg || '#ffffff'}" style="height:38px; padding:2px;"></div>
+        </div>
+        <div class="switch-row" style="margin-top:6px;">
+          <label for="stAlt" style="margin:0; cursor:pointer;">🔁 تلوين الحركات بالتبادل (أخضر، أزرق)</label>
+          <input type="checkbox" id="stAlt" ${state.ui.altColors !== false ? 'checked' : ''}>
+        </div>
+        <button class="btn btn-green" style="width:100%;" onclick="smartSaveUI()">💾 حفظ الصيغ</button>
+      </div>`;
+  }
+
+  function buildSearchCard() {
+    const s = Object.assign({ color: '#dc2626', wordColor: '#16a34a', wordSize: 18 }, state.ui.search || {});
+    return `
+      <div id="uiSearchCard" class="card" style="cursor:default; border:1px solid #c4b5fd;">
+        <b style="font-size:14px;">🔍 تمييز نتائج البحث</b>
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin-top:8px;">
+          <div class="form-group"><label>لون الحرف المتكرر</label><input type="color" id="hlColor" class="form-control" value="${s.color}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>لون الكلمة الكاملة</label><input type="color" id="hlWordColor" class="form-control" value="${s.wordColor}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>حجم الكلمة الكاملة</label><input type="number" id="hlWordSize" class="form-control" min="10" max="40" value="${s.wordSize}"></div>
+        </div>
+        <button class="btn btn-green" style="width:100%;" onclick="smartSaveUI()">💾 حفظ</button>
+      </div>`;
+  }
+
+  injectUICard = function () {
+    const area = document.getElementById('mainContent');
+    ['uiCard', 'uiSizeCard', 'uiStyleCard', 'uiSearchCard'].forEach(id => { const el = document.getElementById(id); if (el) el.remove(); });
+    if (!area || currentTab !== 'reports' || searchBoxEl.value.trim()) return;
+    area.insertAdjacentHTML('afterbegin', buildUICard() + buildSizeCard2() + buildStyleCard2() + buildSearchCard());
+  };
+
+  window.smartSaveUI = function () {
+    const v = (id, d) => { const el = document.getElementById(id); return el ? el.value : d; };
+    const c = (id, d) => { const el = document.getElementById(id); return el ? el.checked : d; };
+    const cur = state.ui;
+    const S = styles();
+    const z = Object.assign({ act: 11, form: 14, hist: 14, num: 16, name: 14 }, cur.sizes || {});
+    const sr = Object.assign({ color: '#dc2626', wordColor: '#16a34a', wordSize: 18 }, cur.search || {});
+    state.ui = Object.assign({}, cur, {
+      dtColor: v('uiDt', cur.dtColor),
+      bgColor: v('uiBg', cur.bgColor),
+      mainColor: v('uiMain', cur.mainColor),
+      accentColor: v('uiAccent', cur.accentColor),
+      cardBg: v('uiCardBg', cur.cardBg || '#ffffff'),
+      sizes: {
+        act: clampNum(v('szAct', z.act), 8, 22, 11),
+        form: clampNum(v('szForm', z.form), 10, 26, 14),
+        hist: clampNum(v('szHist', z.hist), 10, 26, 14),
+        num: clampNum(v('szNum', z.num), 10, 30, 16),
+        name: clampNum(v('szName', z.name), 10, 26, 14)
+      },
+      styles: {
+        names: v('stNames', S.names),
+        cards: v('stCards', S.cards),
+        hist: v('stHist', S.hist),
+        nums: v('stNums', S.nums),
+        sections: v('stSec', S.sections)
+      },
+      altColors: c('stAlt', cur.altColors !== false),
+      search: {
+        color: v('hlColor', sr.color),
+        wordColor: v('hlWordColor', sr.wordColor),
+        wordSize: clampNum(v('hlWordSize', sr.wordSize), 10, 40, 18)
+      }
+    });
+    const pe = document.getElementById('uiPanelOn');
+    if (pe) state.smart.panelEnabled = pe.checked;
+    save();
+    render();
+    alert('تم حفظ الإعدادات.');
+  };
+
+  applySizes();
+
+  /* ===== الدفعة السادسة: تصفير الحساب، تحديد الحركات، كل التفاصيل، ألوان الأقسام والتبادل ===== */
+  let histSel = new Set();
+
+  function altCfg() {
+    return Object.assign({ a: '#dcfce7', b: '#dbeafe', ta: '#14532d', tb: '#1e3a8a' }, (state.ui && state.ui.alt) || {});
+  }
+
+  function updateDelBtn() {
+    const b = document.getElementById('delSelBtn');
+    if (b) b.textContent = '🗑️ حذف المحدد (' + histSel.size + ')';
+  }
+
+  window.toggleHistSel = function (idx, on) {
+    if (on) histSel.add(idx); else histSel.delete(idx);
+    updateDelBtn();
+  };
+
+  renderDebtHistoryList = function (d) {
+    const hist = d.history || [];
+    const S = styles();
+    const A = altCfg();
+    const fmt = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    return hist.map((h, idx) => {
+      const after = hist.slice(idx).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const isPay = Number(h.amount) < 0;
+      const title = (h.note && String(h.note).trim()) ? String(h.note).trim() : 'بدون تفاصيل';
+      const seq = hist.length - 1 - idx;
+      let style = '';
+      if (h.bgColor && h.bgColor !== '#ffffff') {
+        style += `background:${h.bgColor}; border:1px solid #cbd5e1;`;
+      } else if (state.ui.altColors !== false) {
+        const useA = seq % 2 === 0;
+        style += `background:${useA ? A.a : A.b}; border:1px solid #cbd5e1;`;
+        if (!h.textColor) style += `color:${useA ? A.ta : A.tb};`;
+      }
+      if (h.textColor) style += `color:${h.textColor};`;
+      return `<div class="history-item t-hist p-${S.hist}" style="${style}" onclick="openEditHistory(${d.id}, ${idx})">
+        <input type="checkbox" ${histSel.has(idx) ? 'checked' : ''} onclick="event.stopPropagation()" onchange="toggleHistSel(${idx}, this.checked)" style="margin-left:6px; width:16px; height:16px; flex-shrink:0;">
+        <div style="flex:1; min-width:0;">
+          <div class="hist-title">${e2(title)}</div>
+          <div style="font-size:10px; margin-top:2px;"><span style="color:#6b7280;">${e2(h.type || '')}</span> · <span class="dt-txt">${e2(formatHistoryDateTime12(h.date))}</span></div>
+        </div>
+        <div style="text-align:left; white-space:nowrap; margin-right:6px;">
+          <div style="font-weight:bold; color:${isPay ? '#dc2626' : '#2563eb'};">${isPay ? '' : '+'}${fmt(h.amount)} د.ع</div>
+          <div style="font-size:10px; color:#6b7280;">الرصيد: ${fmt(after)}</div>
+        </div>
+      </div>`;
+    }).join('');
+  };
+
+  // أزرار جديدة في نافذة الدين
+  const hlEl = document.getElementById('ddHistoryList');
+  if (hlEl) hlEl.insertAdjacentHTML('beforebegin', `
+    <div id="histToolbar" style="display:flex; gap:6px; margin-bottom:6px; flex-wrap:wrap;">
+      <button type="button" class="btn btn-blue" style="font-size:11px; padding:5px 9px;" onclick="showAllDetails()">📋 كل التفاصيل</button>
+      <button type="button" id="delSelBtn" class="btn btn-red" style="font-size:11px; padding:5px 9px;" onclick="deleteSelectedHist()">🗑️ حذف المحدد (0)</button>
+    </div>`);
+
+  const delConfirmRow = document.querySelector('#ddInlineDeleteConfirm > div');
+  if (delConfirmRow) delConfirmRow.insertAdjacentHTML('afterbegin', `<button type="button" class="btn btn-amber" style="flex:1;" onclick="clearDebtDetails()">🧹 تصفير التفاصيل فقط (يبقى الاسم)</button>`);
+
+  const adModal = document.createElement('div');
+  adModal.className = 'modal';
+  adModal.id = 'allDetailsModal';
+  adModal.innerHTML = `<div class="modal-box"><div class="modal-title">📋 كل تفاصيل العمليات</div><div id="adBody" style="max-height:60vh; overflow-y:auto;"></div><div class="modal-actions"><button class="btn btn-gray" onclick="closeModal('allDetailsModal')">إغلاق</button></div></div>`;
+  document.body.appendChild(adModal);
+
+  window.showAllDetails = function () {
+    const id = Number(document.getElementById('ddCustomerId').value);
+    const d = state.debts.find(x => x.id === id);
+    if (!d) return;
+    const hist = d.history || [];
+    const fmt = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    document.getElementById('adBody').innerHTML = hist.length ? hist.map((h, idx) => {
+      const after = hist.slice(idx).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const isPay = Number(h.amount) < 0;
+      return `<div style="border:1px solid #e5e7eb; border-radius:10px; padding:8px; margin-bottom:6px;">
+        <div style="display:flex; justify-content:space-between; gap:8px;"><b>${e2((h.note && String(h.note).trim()) || 'بدون تفاصيل')}</b><b style="color:${isPay ? '#dc2626' : '#2563eb'}; white-space:nowrap;">${isPay ? '' : '+'}${fmt(h.amount)} د.ع</b></div>
+        <div style="font-size:11px; color:#6b7280; margin-top:4px;">${e2(h.type || '')} · ${e2(formatHistoryDateTime12(h.date))} · الرصيد: ${fmt(after)}</div>
+      </div>`;
+    }).join('') : '<div class="empty">لا توجد حركات</div>';
+    document.getElementById('allDetailsModal').classList.add('open');
+  };
+
+  window.deleteSelectedHist = function () {
+    const id = Number(document.getElementById('ddCustomerId').value);
+    const d = state.debts.find(x => x.id === id);
+    if (!d) return;
+    if (!histSel.size) return alert('حدد حركة واحدة على الأقل.');
+    if (!confirm(`حذف ${histSel.size} حركة من حساب ${d.name}؟`)) return;
+    d.history = (d.history || []).filter((_, i) => !histSel.has(i));
+    d.amount = d.history.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+    histSel = new Set();
+    save();
+    openDebtDetail(d.id);
+    render();
+  };
+
+  window.clearDebtDetails = function () {
+    const id = Number(document.getElementById('ddCustomerId').value);
+    const d = state.debts.find(x => x.id === id);
+    if (!d) return;
+    if (!confirm(`تصفير حساب ${d.name}؟ ستُحذف كل التفاصيل والحركات، ويبقى الاسم في القائمة وفي السجل.`)) return;
+    logAction('الديون', `تصفير حساب ${d.name} (حذف ${(d.history || []).length} حركة)`);
+    d.history = [];
+    d.amount = 0;
+    histSel = new Set();
+    document.getElementById('ddInlineDeleteConfirm').style.display = 'none';
+    save();
+    openDebtDetail(d.id);
+    render();
+  };
+
+  const _openDebtDetail6 = openDebtDetail;
+  openDebtDetail = function (id) {
+    histSel = new Set();
+    _openDebtDetail6(id);
+    updateDelBtn();
+  };
+
+  // ألوان الأقسام والعمليات بالتبادل
+  function applySectionThemes(area) {
+    const th = state.sectionTheme || {};
+    area.querySelectorAll('[onclick^="openItemModal("]').forEach(card => {
+      const m = (card.getAttribute('onclick') || '').match(/\((\d+)\)/);
+      if (!m) return;
+      const it = state.items.find(x => x.id === Number(m[1]));
+      const t = it ? th[it.section] : null;
+      if (!t) return;
+      if (t.bg && t.bg !== '#ffffff') card.style.background = t.bg;
+      if (t.tx && t.tx !== '#111827') card.style.color = t.tx;
+    });
+  }
+  const _tagStyles2 = tagStyles;
+  tagStyles = function (area, q) {
+    _tagStyles2(area, q);
+    applySectionThemes(area);
+  };
+
+  function buildAdvCard() {
+    const A = altCfg();
+    const th = state.sectionTheme || {};
+    const secs = [...new Set([
+      ...(state.sections || []).map(s => s.name),
+      ...state.items.map(i => i.section).filter(Boolean)
+    ])];
+    const secRows = secs.length ? secs.map(s => {
+      const t = th[s] || {};
+      return `<div style="display:flex; gap:6px; align-items:center; margin-top:6px;">
+        <span style="flex:1; font-size:12px; font-weight:bold;">${e2(s)}</span>
+        <span style="font-size:10px;">خلفية</span>
+        <input type="color" data-sec-bg="${e2(s)}" value="${t.bg || '#ffffff'}" style="width:44px; height:30px; padding:1px;">
+        <span style="font-size:10px;">خط</span>
+        <input type="color" data-sec-tx="${e2(s)}" value="${t.tx || '#111827'}" style="width:44px; height:30px; padding:1px;">
+      </div>`;
+    }).join('') : '<div style="font-size:12px; color:#6b7280;">لا توجد أقسام</div>';
+    return `
+      <div id="uiAdvCard" class="card" style="cursor:default; border:1px solid #c4b5fd;">
+        <b style="font-size:14px;">🎨 ألوان متقدمة</b>
+        <div style="font-size:12px; font-weight:bold; margin-top:8px;">العمليات بالتبادل (لونان تختارهما)</div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:6px;">
+          <div class="form-group"><label>اللون الأول (خلفية)</label><input type="color" id="altA" class="form-control" value="${A.a}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>اللون الثاني (خلفية)</label><input type="color" id="altB" class="form-control" value="${A.b}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>خط اللون الأول</label><input type="color" id="altTA" class="form-control" value="${A.ta}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>خط اللون الثاني</label><input type="color" id="altTB" class="form-control" value="${A.tb}" style="height:38px; padding:2px;"></div>
+        </div>
+        <div style="font-size:12px; font-weight:bold; margin-top:8px;">ألوان الأقسام (خلفية وخط)</div>
+        ${secRows}
+        <button class="btn btn-green" style="width:100%; margin-top:8px;" onclick="saveAdvUI()">💾 حفظ الألوان المتقدمة</button>
+      </div>`;
+  }
+
+  window.saveAdvUI = function () {
+    const v = id => { const el = document.getElementById(id); return el ? el.value : ''; };
+    state.ui.alt = { a: v('altA'), b: v('altB'), ta: v('altTA'), tb: v('altTB') };
+    const th = {};
+    document.querySelectorAll('[data-sec-bg]').forEach(el => {
+      const name = el.dataset.secBg;
+      th[name] = Object.assign(th[name] || {}, { bg: el.value });
+    });
+    document.querySelectorAll('[data-sec-tx]').forEach(el => {
+      const name = el.dataset.secTx;
+      th[name] = Object.assign(th[name] || {}, { tx: el.value });
+    });
+    state.sectionTheme = th;
+    save();
+    render();
+    alert('تم حفظ الألوان المتقدمة.');
+  };
+
+  injectUICard = function () {
+    const area = document.getElementById('mainContent');
+    ['uiCard', 'uiSizeCard', 'uiStyleCard', 'uiSearchCard', 'uiAdvCard'].forEach(id => { const el = document.getElementById(id); if (el) el.remove(); });
+    if (!area || currentTab !== 'reports' || searchBoxEl.value.trim()) return;
+    area.insertAdjacentHTML('afterbegin', buildUICard() + buildSizeCard2() + buildStyleCard2() + buildSearchCard() + buildAdvCard());
+  };
+
+  applySizes();
+
+  const _render = render;
+  render = function () {
+    _render();
+    injectPanel();
+    injectUICard();
+  };
+
+  render();
+})();
+</script>
+
 </body>
 </html>
