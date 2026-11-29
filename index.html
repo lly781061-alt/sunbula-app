@@ -4513,6 +4513,620 @@
 
   applySizes();
 
+  /* ===== الدفعة السابعة: ترتيب القوائم، مشاركة الكل كملف واحد، تصغير الأيقونات ===== */
+  const compactStyle = document.createElement('style');
+  compactStyle.textContent = `
+    .btn-icon { width: 30px !important; height: 30px !important; font-size: 14px !important; }
+    .q-btn { padding: 6px 4px !important; font-size: 11px !important; }
+    #debtDetailModal .detail-toolbar .btn,
+    #rentDetailModal .detail-toolbar .btn { padding: 4px 6px !important; font-size: 11px !important; }
+    #debtDetailModal .form-group .btn,
+    #rentDetailModal .form-group .btn { padding: 4px 6px !important; font-size: 11px !important; }
+  `;
+  document.head.appendChild(compactStyle);
+
+  function debtCmp(sel) {
+    const lastTs = d => { const h = (d.history || [])[0]; const dt = h ? parseDay(h.date) : null; return dt ? dt.getTime() : 0; };
+    const map = {
+      new: (a, b) => lastTs(b) - lastTs(a),
+      old: (a, b) => lastTs(a) - lastTs(b),
+      amtDesc: (a, b) => b.amount - a.amount,
+      amtAsc: (a, b) => a.amount - b.amount,
+      name: (a, b) => String(a.name).localeCompare(String(b.name), 'ar'),
+      nameDesc: (a, b) => String(b.name).localeCompare(String(a.name), 'ar')
+    };
+    return map[sel] || (() => 0);
+  }
+
+  function itemCmp(sel) {
+    const map = {
+      name: (a, b) => String(a.name).localeCompare(String(b.name), 'ar'),
+      priceDesc: (a, b) => b.price - a.price,
+      priceAsc: (a, b) => a.price - b.price,
+      qtyAsc: (a, b) => a.qty - b.qty,
+      sec: (a, b) => String(a.section || '').localeCompare(String(b.section || ''), 'ar')
+    };
+    return map[sel] || (() => 0);
+  }
+
+  function applySortDOM(area, key) {
+    const sel = (state.ui.sort || {})[key] || (key === 'debts' ? 'new' : 'name');
+    const isDebt = key === 'debts';
+    const cards = Array.from(area.querySelectorAll(isDebt ? '[onclick^="openDebtDetail("]' : '[onclick^="openItemModal("]'))
+      .filter(c => c.classList.contains('card'));
+    if (!cards.length) return;
+    const pairs = cards.map(c => {
+      const m = (c.getAttribute('onclick') || '').match(/\((\d+)\)/);
+      const id = m ? Number(m[1]) : null;
+      const obj = isDebt ? state.debts.find(x => x.id === id) : state.items.find(x => x.id === id);
+      return { c, obj };
+    }).filter(p => p.obj);
+    const cmp = isDebt ? debtCmp(sel) : itemCmp(sel);
+    pairs.sort((a, b) => cmp(a.obj, b.obj));
+    const parent = cards[0].parentElement;
+    pairs.forEach(p => parent.appendChild(p.c));
+  }
+
+  function listToolsHtml(tab) {
+    const key = tab === 'store' ? 'items' : 'debts';
+    const cur = (state.ui.sort || {})[key];
+    let sortHtml = '';
+    if (tab === 'debts') {
+      const opts = [['new', 'الأحدث حركة'], ['old', 'الأقدم حركة'], ['amtDesc', 'الأعلى مبلغاً'], ['amtAsc', 'الأقل مبلغاً'], ['name', 'الاسم (أ-ي)'], ['nameDesc', 'الاسم (ي-أ)']];
+      sortHtml = `<select class="form-control" style="flex:1; min-width:130px; padding:6px; font-size:12px;" onchange="setSortTab('debts', this.value)">${opts.map(([v, l]) => `<option value="${v}" ${v === (cur || 'new') ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    } else if (tab === 'store') {
+      const opts = [['name', 'الاسم (أ-ي)'], ['priceDesc', 'الأعلى سعراً'], ['priceAsc', 'الأقل سعراً'], ['qtyAsc', 'الأقل كمية'], ['sec', 'حسب القسم']];
+      sortHtml = `<select class="form-control" style="flex:1; min-width:130px; padding:6px; font-size:12px;" onchange="setSortTab('items', this.value)">${opts.map(([v, l]) => `<option value="${v}" ${v === (cur || 'name') ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    }
+    const detBtn = tab === 'debts' ? `<button type="button" class="btn btn-amber" style="font-size:11px; padding:6px 8px;" onclick="shareList('debts','det')">📊 تفصيلي</button>` : '';
+    return `
+      <div id="listTools" style="background:#fff; border-radius:14px; padding:8px; margin-bottom:10px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+        ${sortHtml}
+        <button type="button" class="btn btn-teal" style="font-size:11px; padding:6px 8px;" onclick="shareList('${tab}','pdf')">📄 PDF</button>
+        <button type="button" class="btn btn-green" style="font-size:11px; padding:6px 8px;" onclick="shareList('${tab}','xls')">📊 Excel</button>
+        ${detBtn}
+      </div>`;
+  }
+
+  window.setSortTab = function (key, value) {
+    state.ui.sort = Object.assign({}, state.ui.sort || {}, { [key]: value });
+    save();
+    render();
+  };
+
+  function printTable(title, headers, rows) {
+    const w = window.open('', '_blank');
+    if (!w) return alert('المتصفح منع النافذة. اسمح بالنوافذ المنبثقة ثم حاول مرة أخرى.');
+    const head = headers.map(h => `<th>${e2(h)}</th>`).join('');
+    const body = rows.map(r => `<tr>${r.map(c => `<td>${e2(c)}</td>`).join('')}</tr>`).join('');
+    w.document.write(`<html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>${e2(title)}</title>
+      <style>body{font-family:system-ui,sans-serif;padding:14px;font-size:12px} h2{margin:0 0 4px} table{width:100%;border-collapse:collapse} th,td{border:1px solid #999;padding:4px 6px;text-align:right} th{background:#e5e7eb}</style>
+      </head><body><h2>${e2(title)}</h2><div style="margin-bottom:8px;">${e2(state.storeName)} · ${e2(getNowDateAnd12Time().full12)}</div>
+      <table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>
+      <script>window.onload=function(){setTimeout(function(){window.print();},300);};<\/script></body></html>`);
+    w.document.close();
+  }
+
+  window.shareList = function (tab, kind) {
+    const fmt = kind === 'pdf' ? 'pdf' : 'xls';
+    const today = getTodayLocalDateStr();
+    if (tab === 'debts') {
+      const sel = (state.ui.sort || {}).debts || 'new';
+      const list = state.debts.slice().sort(debtCmp(sel));
+      let headers, rows, title;
+      if (kind === 'det') {
+        title = 'الديون - تفصيلي';
+        headers = ['العميل', 'الهاتف', 'التاريخ', 'النوع', 'التفاصيل', 'المبلغ', 'الرصيد بعد العملية'];
+        rows = [];
+        list.forEach(d => {
+          const hist = (d.history || []).slice().reverse();
+          let run = 0;
+          if (!hist.length) rows.push([d.name, d.phone || '', '', '', '', 0, 0]);
+          hist.forEach(h => {
+            run += Number(h.amount) || 0;
+            rows.push([d.name, d.phone || '', h.date || '', h.type || '', h.note || '', h.amount, run]);
+          });
+        });
+      } else {
+        title = 'الديون - ملخص';
+        headers = ['العميل', 'الهاتف', 'الرصيد', 'عدد الحركات', 'آخر حركة'];
+        rows = list.map(d => [d.name, d.phone || '', d.amount, (d.history || []).length, (d.history && d.history[0]) ? d.history[0].date : '']);
+        rows.push(['المجموع', '', list.reduce((s, d) => s + (Number(d.amount) || 0), 0), '', '']);
+      }
+      if (fmt === 'pdf') printTable(title, headers, rows);
+      else downloadCSV(`ديون-${kind === 'det' ? 'تفصيلي-' : ''}${today}.csv`, [headers, ...rows]);
+    } else if (tab === 'store') {
+      const sel = (state.ui.sort || {}).items || 'name';
+      const list = state.items.slice().sort(itemCmp(sel));
+      const headers = ['الصنف', 'القسم', 'السعر', 'التكلفة', 'الكمية'];
+      const rows = list.map(i => [i.name, i.section || '', i.price, i.cost || '', i.qty]);
+      if (fmt === 'pdf') printTable('المخزن', headers, rows);
+      else downloadCSV(`مخزن-${today}.csv`, [headers, ...rows]);
+    } else if (tab === 'rents') {
+      const headers = ['المستأجر', 'الهاتف', 'المعدات', 'الحالة', 'تاريخ البدء', 'تاريخ الاستلام', 'المجموع'];
+      const rows = state.rents.map(r => [
+        r.customer, r.phone || '', r.equipName || '',
+        r.status === 'active' ? 'مؤجر' : 'مستلم',
+        r.startDate || '', r.returnDate || '',
+        computeRentBreakdown(r).grandTotal
+      ]);
+      if (fmt === 'pdf') printTable('الإيجارات', headers, rows);
+      else downloadCSV(`إيجار-${today}.csv`, [headers, ...rows]);
+    }
+  };
+
+  const _pre7 = postRenderEnhance;
+  postRenderEnhance = function () {
+    _pre7();
+    const area = document.getElementById('mainContent');
+    const q = searchBoxEl.value.trim();
+    if (!area || q) return;
+    if (currentTab === 'debts' || currentTab === 'store' || currentTab === 'rents') {
+      area.insertAdjacentHTML('afterbegin', listToolsHtml(currentTab));
+      if (currentTab === 'debts') applySortDOM(area, 'debts');
+      if (currentTab === 'store') applySortDOM(area, 'items');
+    }
+  };
+
+  /* ===== الدفعة الثامنة: إلغاء الاستيراد، طرق حفظ واستعادة جديدة، الخطوط، ألوان الواجهة والخلفية ===== */
+  const lookStyle = document.createElement('style');
+  lookStyle.textContent = `
+    body.fs-3d .card b, body.fs-3d .clickable-name, body.fs-3d .hist-title, body.fs-3d header h1 { text-shadow: 0 2px 0 rgba(0,0,0,.25), 0 4px 6px rgba(0,0,0,.2); }
+    body.fs-shadow .card b, body.fs-shadow .clickable-name, body.fs-shadow .hist-title, body.fs-shadow header h1 { text-shadow: 1px 1px 2px rgba(0,0,0,.35); }
+    body.fs-outline .card b, body.fs-outline .clickable-name, body.fs-outline .hist-title, body.fs-outline header h1 { -webkit-text-stroke: 0.6px currentColor; }
+    body.fs-glow .card b, body.fs-glow .clickable-name, body.fs-glow .hist-title, body.fs-glow header h1 { text-shadow: 0 0 6px currentColor; }
+    body.fs-emboss .card b, body.fs-emboss .clickable-name, body.fs-emboss .hist-title, body.fs-emboss header h1 { text-shadow: 1px 1px 0 #fff, -1px -1px 0 rgba(0,0,0,.25); }
+  `;
+  document.head.appendChild(lookStyle);
+
+  const FONT_LABELS = { normal: 'عادي', '3d': 'ثلاثي الأبعاد', shadow: 'ظل', outline: 'حدود', glow: 'توهج', emboss: 'بارز' };
+
+  applyUIExtras = function () {
+    const u = state.ui || {};
+    const root = document.documentElement;
+    root.style.setProperty('--dt-color', u.dtColor || '#7c3aed');
+    root.style.setProperty('--main-color', u.mainColor || '#0B2A4A');
+    root.style.setProperty('--accent-color', u.accentColor || '#F26522');
+    const hc = u.headerColors || [u.accentColor || '#F26522', '#F2B21B', u.mainColor || '#0B2A4A'];
+    const hdr = document.querySelector('.header');
+    if (hdr) hdr.style.background = `linear-gradient(135deg, ${hc[0]} 0%, ${hc[1]} 50%, ${hc[2]} 100%)`;
+    const nav = document.querySelector('.bottom-nav');
+    if (nav) nav.style.background = u.navBg || '#ffffff';
+    document.body.style.color = u.textColor || '';
+    document.body.style.background = u.bgImage
+      ? `url(${u.bgImage}) center / cover fixed no-repeat`
+      : (u.bgColor || '#F4F6F8');
+    document.body.classList.remove('fs-3d', 'fs-shadow', 'fs-outline', 'fs-glow', 'fs-emboss');
+    if (u.fontStyle && u.fontStyle !== 'normal') document.body.classList.add('fs-' + u.fontStyle);
+  };
+
+  // إزالة قسم استيراد الديون من الإعدادات (يبقى زر حذف جميع الديون)
+  function removeImportSection() {
+    const ta = document.getElementById('smImport');
+    if (!ta) return;
+    const wrap = ta.parentElement;
+    const clr = wrap.querySelector('button[onclick="smartClearAllDebts()"]');
+    if (clr) wrap.replaceWith(clr); else wrap.remove();
+  }
+
+  function dlFile(name, content, type) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([content], { type }));
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  // ---- نقاط الاستعادة داخل الهاتف ----
+  function loadPoints() {
+    try { return JSON.parse(localStorage.getItem('sunbula_points') || '[]'); } catch (_) { return []; }
+  }
+  function addRestorePoint(label) {
+    let pts = loadPoints();
+    pts.unshift({ t: Date.now(), label, data: getSnapshotWithoutBackups() });
+    pts = pts.slice(0, 5);
+    try {
+      localStorage.setItem('sunbula_points', JSON.stringify(pts));
+    } catch (_) {
+      try { localStorage.setItem('sunbula_points', JSON.stringify(pts.slice(0, 2))); }
+      catch (e2) { alert('مساحة التخزين في المتصفح ممتلئة، احذف بعض النقاط القديمة.'); }
+    }
+  }
+  function pointsHtml() {
+    const pts = loadPoints();
+    if (!pts.length) return '<div style="font-size:12px; color:#6b7280; margin-top:4px;">لا توجد نقاط بعد.</div>';
+    return pts.map((p, i) => `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; border:1px solid #e5e7eb; border-radius:10px; padding:6px; margin-top:6px; font-size:12px;">
+        <div><b>${e2(new Date(p.t).toLocaleString('ar-IQ'))}</b><br><span style="color:#6b7280;">${e2(p.label)}</span></div>
+        <div style="display:flex; gap:4px;">
+          <button class="btn btn-blue" style="padding:4px 8px; font-size:11px;" onclick="restorePoint(${i})">استعادة</button>
+          <button class="btn btn-red" style="padding:4px 8px; font-size:11px;" onclick="deletePoint(${i})">حذف</button>
+        </div>
+      </div>`).join('');
+  }
+  window.addPointNow = function () { addRestorePoint('يدوية'); alert('تم حفظ نقطة استعادة.'); render(); };
+  window.restorePoint = function (i) {
+    const p = loadPoints()[i];
+    if (!p) return;
+    if (!confirm('استعادة هذه النقطة؟ سيُحفظ الوضع الحالي تلقائياً قبل الاستعادة.')) return;
+    addRestorePoint('قبل الاستعادة');
+    if (restoreFromParsedData(p.data)) { alert('تمت الاستعادة.'); render(); }
+    else alert('تعذرت الاستعادة.');
+  };
+  window.deletePoint = function (i) {
+    const pts = loadPoints();
+    pts.splice(i, 1);
+    localStorage.setItem('sunbula_points', JSON.stringify(pts));
+    render();
+  };
+
+  // الحفظ التلقائي لنقاط الاستعادة
+  function maybeAutoPoint() {
+    const cfg = Object.assign({ enabled: false, hours: 6, last: 0 }, state.ui.autoPoint || {});
+    if (!cfg.enabled) return;
+    if (Date.now() - cfg.last < cfg.hours * 3600000) return;
+    addRestorePoint('تلقائية');
+    state.ui.autoPoint = Object.assign({}, cfg, { last: Date.now() });
+    localStorage.setItem('sunbula_db_v30', JSON.stringify(state));
+  }
+  const _save1 = save;
+  save = function () {
+    _save1.apply(null, arguments);
+    try { maybeAutoPoint(); } catch (_) {}
+  };
+  window.saveApUI = function () {
+    const cfg = state.ui.autoPoint || {};
+    state.ui.autoPoint = {
+      enabled: document.getElementById('apOn').checked,
+      hours: Number(document.getElementById('apHours').value) || 6,
+      last: cfg.last || 0
+    };
+    save();
+    render();
+    alert('تم حفظ إعداد النقاط التلقائية.');
+  };
+
+  // ---- ملف مشفّر بكلمة مرور ----
+  function b64enc(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return btoa(s);
+  }
+  function b64dec(str) {
+    const bin = atob(str);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  async function deriveKey(pass, salt) {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function encryptText(text, pass) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveKey(pass, salt);
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text));
+    return JSON.stringify({ app: 'sunbula', v: 1, s: b64enc(salt), i: b64enc(iv), d: b64enc(new Uint8Array(ct)) });
+  }
+  async function decryptText(packStr, pass) {
+    const p = JSON.parse(packStr);
+    const key = await deriveKey(pass, b64dec(p.s));
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64dec(p.i) }, key, b64dec(p.d));
+    return new TextDecoder().decode(pt);
+  }
+  window.encryptedBackup = async function () {
+    if (!(window.crypto && crypto.subtle)) return alert('هذه الطريقة تحتاج تشغيل الصفحة من موقع آمن (HTTPS)، ولا تعمل من الملف المباشر في هذا المتصفح.');
+    const p1 = prompt('اكتب كلمة مرور للنسخة. احفظها، فلا يمكن استعادة النسخة بدونها:');
+    if (!p1) return;
+    const p2 = prompt('أعد كتابة كلمة المرور:');
+    if (p1 !== p2) return alert('كلمتا المرور غير متطابقتين.');
+    try {
+      const pack = await encryptText(JSON.stringify(getSnapshotWithoutBackups()), p1);
+      dlFile(`sunbula-secure-${getTodayLocalDateStr()}.sbk`, pack, 'application/json');
+      alert('تم حفظ النسخة المشفرة.');
+    } catch (err) { alert('تعذر التشفير: ' + err.message); }
+  };
+  window.restoreEncrypted = function (input) {
+    const f = input.files && input.files[0];
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = async function () {
+      const pass = prompt('اكتب كلمة مرور النسخة:');
+      if (!pass) return;
+      try {
+        const text = await decryptText(String(r.result), pass);
+        const parsed = JSON.parse(text);
+        if (restoreFromParsedData(parsed)) { alert('تمت استعادة النسخة المشفرة.'); render(); }
+        else alert('الملف لا يحتوي على بيانات صالحة.');
+      } catch (err) { alert('كلمة المرور غير صحيحة أو الملف تالف.'); }
+      input.value = '';
+    };
+    r.readAsText(f);
+  };
+
+  // ---- مشاركة النسخة عبر تطبيقات الهاتف ----
+  window.shareBackupFile = async function () {
+    const json = JSON.stringify(getSnapshotWithoutBackups(), null, 2);
+    const name = `sunbula-${getTodayLocalDateStr()}.json`;
+    const file = new File([json], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: state.storeName, text: 'نسخة احتياطية' });
+        return;
+      } catch (err) { if (err && err.name === 'AbortError') return; }
+    }
+    dlFile(name, json, 'application/json');
+    alert('المشاركة المباشرة غير متاحة في هذا المتصفح، وتم تنزيل الملف بدلاً منها.');
+  };
+
+  function buildMethodsCard() {
+    const ap = Object.assign({ enabled: false, hours: 6 }, state.ui.autoPoint || {});
+    const hoursOpts = [1, 6, 12, 24].map(h => `<option value="${h}" ${h === ap.hours ? 'selected' : ''}>${h}</option>`).join('');
+    return `
+      <div id="uiMethodsCard" class="card" style="cursor:default; border:1px solid #bbf7d0;">
+        <b style="font-size:14px;">💾 طرق الحفظ والاستعادة</b>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:8px;">
+          <button class="btn btn-green" style="font-size:12px;" onclick="encryptedBackup()">🔐 حفظ مشفّر بكلمة مرور</button>
+          <button class="btn btn-blue" style="font-size:12px;" onclick="document.getElementById('encFile').click()">🔓 استعادة من ملف مشفّر</button>
+          <button class="btn btn-teal" style="font-size:12px;" onclick="shareBackupFile()">📤 مشاركة نسخة (واتساب، بريد، درايف)</button>
+          <button class="btn btn-gray" style="font-size:12px;" onclick="addPointNow()">🕘 نقطة استعادة الآن</button>
+        </div>
+        <input type="file" id="encFile" accept=".sbk,.json" style="display:none;" onchange="restoreEncrypted(this)">
+        <div style="font-weight:bold; font-size:12px; margin-top:10px;">🕘 نقاط الاستعادة داخل الهاتف (آخر 5)</div>
+        <div>${pointsHtml()}</div>
+        <div class="switch-row" style="margin-top:10px;">
+          <label for="apOn" style="margin:0; cursor:pointer;">⏱️ حفظ تلقائي لنقاط الاستعادة</label>
+          <input type="checkbox" id="apOn" ${ap.enabled ? 'checked' : ''}>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <span style="font-size:12px;">كل</span>
+          <select id="apHours" class="form-control" style="width:90px; padding:6px;">${hoursOpts}</select>
+          <span style="font-size:12px;">ساعات</span>
+          <button class="btn btn-green" style="font-size:12px;" onclick="saveApUI()">حفظ</button>
+        </div>
+      </div>`;
+  }
+
+  // ---- الخطوط والألوان المتقدمة ----
+  function buildLookCard() {
+    const u = state.ui || {};
+    const hc = u.headerColors || [u.accentColor || '#F26522', '#F2B21B', u.mainColor || '#0B2A4A'];
+    const fontOpts = Object.keys(FONT_LABELS).map(k => `<option value="${k}" ${k === (u.fontStyle || 'normal') ? 'selected' : ''}>${FONT_LABELS[k]}</option>`).join('');
+    return `
+      <div id="uiLookCard" class="card" style="cursor:default; border:1px solid #fcd34d;">
+        <b style="font-size:14px;">🖌️ الخطوط والألوان المتقدمة</b>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
+          <div class="form-group"><label>نمط الخط</label><select id="lkFont" class="form-control">${fontOpts}</select></div>
+          <div class="form-group"><label>لون الخط العام</label><input type="color" id="lkText" class="form-control" value="${u.textColor || '#1f2937'}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>الشريط العلوي (بداية)</label><input type="color" id="lkH1" class="form-control" value="${hc[0]}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>الشريط العلوي (وسط)</label><input type="color" id="lkH2" class="form-control" value="${hc[1]}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>الشريط العلوي (نهاية)</label><input type="color" id="lkH3" class="form-control" value="${hc[2]}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>لون الشريط السفلي</label><input type="color" id="lkNav" class="form-control" value="${u.navBg || '#ffffff'}" style="height:38px; padding:2px;"></div>
+        </div>
+        <div style="display:flex; gap:6px; margin-top:4px;">
+          <button class="btn btn-blue" style="flex:1; font-size:12px;" onclick="document.getElementById('bgFile').click()">🖼️ صورة خلفية من المعرض</button>
+          <button class="btn btn-gray" style="font-size:12px;" onclick="clearBgImage()">إزالة الصورة</button>
+        </div>
+        <input type="file" id="bgFile" accept="image/*" style="display:none;" onchange="onBgImage(this)">
+        <button class="btn btn-green" style="width:100%; margin-top:8px;" onclick="saveLookUI()">💾 حفظ الخطوط والألوان</button>
+      </div>`;
+  }
+
+  window.saveLookUI = function () {
+    const v = id => { const el = document.getElementById(id); return el ? el.value : ''; };
+    state.ui = Object.assign({}, state.ui, {
+      fontStyle: v('lkFont') || 'normal',
+      textColor: v('lkText') || '',
+      headerColors: [v('lkH1') || '#F26522', v('lkH2') || '#F2B21B', v('lkH3') || '#0B2A4A'],
+      navBg: v('lkNav') || '#ffffff'
+    });
+    save();
+    render();
+    alert('تم حفظ الخطوط والألوان.');
+  };
+
+  window.onBgImage = function (input) {
+    const f = input.files && input.files[0];
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = function (e) {
+      const img = new Image();
+      img.onload = function () {
+        const k = Math.min(1, 1000 / Math.max(img.width, img.height));
+        const w = Math.round(img.width * k), h = Math.round(img.height * k);
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        c.getContext('2d').drawImage(img, 0, 0, w, h);
+        state.ui = Object.assign({}, state.ui, { bgImage: c.toDataURL('image/jpeg', 0.7) });
+        save();
+        render();
+        alert('تم تعيين صورة الخلفية.');
+      };
+      img.src = e.target.result;
+    };
+    r.readAsDataURL(f);
+  };
+  window.clearBgImage = function () {
+    state.ui = Object.assign({}, state.ui, { bgImage: '' });
+    save();
+    render();
+  };
+
+  injectUICard = function () {
+    const area = document.getElementById('mainContent');
+    ['uiCard', 'uiSizeCard', 'uiStyleCard', 'uiSearchCard', 'uiAdvCard', 'uiMethodsCard', 'uiLookCard'].forEach(id => { const el = document.getElementById(id); if (el) el.remove(); });
+    if (!area || currentTab !== 'reports' || searchBoxEl.value.trim()) return;
+    area.insertAdjacentHTML('afterbegin', buildUICard() + buildSizeCard2() + buildStyleCard2() + buildSearchCard() + buildAdvCard() + buildLookCard() + buildMethodsCard());
+    removeImportSection();
+  };
+
+  applyUIExtras();
+  applySizes();
+
+  /* ===== الدفعة التاسعة: إزالة حذف الكل، ألوان الصنف/الديون/الإيجار، خط الهاتف ===== */
+  const PHONE_FONTS = {
+    system: 'system-ui, -apple-system, sans-serif',
+    cairo: "'Cairo', sans-serif",
+    tajawal: "'Tajawal', sans-serif",
+    almarai: "'Almarai', sans-serif",
+    amiri: "'Amiri', serif",
+    mono: 'monospace'
+  };
+  const PHONE_FONT_LABELS = { system: 'الخط الافتراضي', cairo: 'القاهرة (Cairo)', tajawal: 'تجوال (Tajawal)', almarai: 'المرعي (Almarai)', amiri: 'أميري (Amiri)', mono: 'برمجي ثابت' };
+
+  const phStyle = document.createElement('style');
+  phStyle.textContent = `.t-phone { font-family: var(--ph-font, inherit) !important; font-size: var(--ph-size, 11px) !important; }`;
+  document.head.appendChild(phStyle);
+
+  function setPhoneVars() {
+    const u = state.ui || {};
+    const root = document.documentElement;
+    root.style.setProperty('--ph-font', PHONE_FONTS[u.phoneFont] || PHONE_FONTS.system);
+    root.style.setProperty('--ph-size', (Number(u.phoneSize) || 11) + 'px');
+  }
+  const _applyUI3 = applyUIExtras;
+  applyUIExtras = function () { _applyUI3(); setPhoneVars(); };
+
+  function applyCatThemes(area) {
+    const ct = state.catTheme || {};
+    const apply = (card, t) => {
+      if (!t) return;
+      if (t.bg && t.bg !== '#ffffff') card.style.background = t.bg;
+      if (t.tx && t.tx !== '#111827') card.style.color = t.tx;
+    };
+    const idOf = c => { const m = (c.getAttribute('onclick') || '').match(/\((\d+)\)/); return m ? Number(m[1]) : null; };
+    const secTh = state.sectionTheme || {};
+    area.querySelectorAll('[onclick^="openItemModal("]').forEach(card => {
+      if (!card.classList.contains('card')) return;
+      const it = state.items.find(x => x.id === idOf(card));
+      if (it && ct.items && !secTh[it.section]) apply(card, ct.items);
+    });
+    area.querySelectorAll('[onclick^="openDebtDetail("]').forEach(card => {
+      if (!card.classList.contains('card')) return;
+      const d = state.debts.find(x => x.id === idOf(card));
+      if (d && ct.debts && !(d.cardBg && d.cardBg !== '#ffffff')) apply(card, ct.debts);
+    });
+    area.querySelectorAll('[onclick^="openRentDetailModal("]').forEach(card => {
+      if (!card.classList.contains('card')) return;
+      const r = state.rents.find(x => x.id === idOf(card));
+      if (r && ct.rents && !(r.cardColor && r.cardColor !== '#ffffff')) apply(card, ct.rents);
+    });
+  }
+
+  const _tagStyles4 = tagStyles;
+  tagStyles = function (area, q) {
+    _tagStyles4(area, q);
+    if (!q) {
+      area.querySelectorAll('[onclick^="openDebtDetail("] span[style*="font-size:11px"]').forEach(el => el.classList.add('t-phone'));
+    }
+    applyCatThemes(area);
+  };
+
+  function buildAdvCard() {
+    const A = altCfg();
+    const ct = state.catTheme || {};
+    const cats = [['items', 'الصنف'], ['debts', 'الديون'], ['rents', 'الإيجار']];
+    const rows = cats.map(([k, label]) => {
+      const t = ct[k] || {};
+      return `<div style="display:flex; gap:6px; align-items:center; margin-top:6px;">
+        <span style="flex:1; font-size:12px; font-weight:bold;">${label}</span>
+        <span style="font-size:10px;">خلفية</span>
+        <input type="color" data-cat-bg="${k}" value="${t.bg || '#ffffff'}" style="width:44px; height:30px; padding:1px;">
+        <span style="font-size:10px;">خط</span>
+        <input type="color" data-cat-tx="${k}" value="${t.tx || '#111827'}" style="width:44px; height:30px; padding:1px;">
+      </div>`;
+    }).join('');
+    return `
+      <div id="uiAdvCard" class="card" style="cursor:default; border:1px solid #c4b5fd;">
+        <b style="font-size:14px;">🎨 ألوان متقدمة</b>
+        <div style="font-size:12px; font-weight:bold; margin-top:8px;">العمليات بالتبادل (لونان تختارهما)</div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:6px;">
+          <div class="form-group"><label>اللون الأول (خلفية)</label><input type="color" id="altA" class="form-control" value="${A.a}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>اللون الثاني (خلفية)</label><input type="color" id="altB" class="form-control" value="${A.b}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>خط اللون الأول</label><input type="color" id="altTA" class="form-control" value="${A.ta}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>خط اللون الثاني</label><input type="color" id="altTB" class="form-control" value="${A.tb}" style="height:38px; padding:2px;"></div>
+        </div>
+        <div style="font-size:12px; font-weight:bold; margin-top:8px;">ألوان البطاقات (الصنف، الديون، الإيجار)</div>
+        ${rows}
+        <button class="btn btn-green" style="width:100%; margin-top:8px;" onclick="saveAdvUI()">💾 حفظ الألوان المتقدمة</button>
+      </div>`;
+  }
+
+  window.saveAdvUI = function () {
+    const v = id => { const el = document.getElementById(id); return el ? el.value : ''; };
+    state.ui.alt = { a: v('altA'), b: v('altB'), ta: v('altTA'), tb: v('altTB') };
+    const ct = {};
+    ['items', 'debts', 'rents'].forEach(k => {
+      const bg = document.querySelector(`[data-cat-bg="${k}"]`);
+      const tx = document.querySelector(`[data-cat-tx="${k}"]`);
+      ct[k] = { bg: bg ? bg.value : '#ffffff', tx: tx ? tx.value : '#111827' };
+    });
+    state.catTheme = ct;
+    save();
+    render();
+    alert('تم حفظ الألوان المتقدمة.');
+  };
+
+  function buildLookCard() {
+    const u = state.ui || {};
+    const hc = u.headerColors || [u.accentColor || '#F26522', '#F2B21B', u.mainColor || '#0B2A4A'];
+    const fontOpts = Object.keys(FONT_LABELS).map(k => `<option value="${k}" ${k === (u.fontStyle || 'normal') ? 'selected' : ''}>${FONT_LABELS[k]}</option>`).join('');
+    const phOpts = Object.keys(PHONE_FONT_LABELS).map(k => `<option value="${k}" ${k === (u.phoneFont || 'system') ? 'selected' : ''}>${PHONE_FONT_LABELS[k]}</option>`).join('');
+    return `
+      <div id="uiLookCard" class="card" style="cursor:default; border:1px solid #fcd34d;">
+        <b style="font-size:14px;">🖌️ الخطوط والألوان المتقدمة</b>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
+          <div class="form-group"><label>نمط الخط</label><select id="lkFont" class="form-control">${fontOpts}</select></div>
+          <div class="form-group"><label>لون الخط العام</label><input type="color" id="lkText" class="form-control" value="${u.textColor || '#1f2937'}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>خط الهاتف</label><select id="lkPhFont" class="form-control">${phOpts}</select></div>
+          <div class="form-group"><label>حجم الهاتف</label><input type="number" id="lkPhSize" class="form-control" min="8" max="22" value="${u.phoneSize || 11}"></div>
+          <div class="form-group"><label>الشريط العلوي (بداية)</label><input type="color" id="lkH1" class="form-control" value="${hc[0]}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>الشريط العلوي (وسط)</label><input type="color" id="lkH2" class="form-control" value="${hc[1]}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>الشريط العلوي (نهاية)</label><input type="color" id="lkH3" class="form-control" value="${hc[2]}" style="height:38px; padding:2px;"></div>
+          <div class="form-group"><label>لون الشريط السفلي</label><input type="color" id="lkNav" class="form-control" value="${u.navBg || '#ffffff'}" style="height:38px; padding:2px;"></div>
+        </div>
+        <div style="display:flex; gap:6px; margin-top:4px;">
+          <button class="btn btn-blue" style="flex:1; font-size:12px;" onclick="document.getElementById('bgFile').click()">🖼️ صورة خلفية من المعرض</button>
+          <button class="btn btn-gray" style="font-size:12px;" onclick="clearBgImage()">إزالة الصورة</button>
+        </div>
+        <input type="file" id="bgFile" accept="image/*" style="display:none;" onchange="onBgImage(this)">
+        <button class="btn btn-green" style="width:100%; margin-top:8px;" onclick="saveLookUI()">💾 حفظ الخطوط والألوان</button>
+      </div>`;
+  }
+
+  window.saveLookUI = function () {
+    const v = id => { const el = document.getElementById(id); return el ? el.value : ''; };
+    state.ui = Object.assign({}, state.ui, {
+      fontStyle: v('lkFont') || 'normal',
+      textColor: v('lkText') || '',
+      phoneFont: v('lkPhFont') || 'system',
+      phoneSize: parseInt(v('lkPhSize'), 10) || 11,
+      headerColors: [v('lkH1') || '#F26522', v('lkH2') || '#F2B21B', v('lkH3') || '#0B2A4A'],
+      navBg: v('lkNav') || '#ffffff'
+    });
+    save();
+    render();
+    alert('تم حفظ الخطوط والألوان.');
+  };
+
+  function removeClearDebtsBtn() {
+    document.querySelectorAll('button[onclick="smartClearAllDebts()"]').forEach(b => b.remove());
+  }
+
+  injectUICard = function () {
+    const area = document.getElementById('mainContent');
+    ['uiCard', 'uiSizeCard', 'uiStyleCard', 'uiSearchCard', 'uiAdvCard', 'uiMethodsCard', 'uiLookCard'].forEach(id => { const el = document.getElementById(id); if (el) el.remove(); });
+    if (!area || currentTab !== 'reports' || searchBoxEl.value.trim()) return;
+    area.insertAdjacentHTML('afterbegin', buildUICard() + buildSizeCard2() + buildStyleCard2() + buildSearchCard() + buildAdvCard() + buildLookCard() + buildMethodsCard());
+    removeImportSection();
+    removeClearDebtsBtn();
+  };
+
+  applyUIExtras();
+  applySizes();
+
   const _render = render;
   render = function () {
     _render();
