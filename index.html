@@ -598,7 +598,7 @@
     return null;
   }
 
-  const DEFAULT_DRIVE_EMAIL = 'lly781061@gmail.com';
+  const DEFAULT_DRIVE_EMAIL = '';
   const SYNC_TS_KEY = 'sunbula_cloud_updated_at';
 
   function formatTime12HourFromDate(dateObj = new Date()) {
@@ -783,8 +783,8 @@
       { id: 5, name: 'دريل', itemPrice: 0, price: 5000, total: 5 },
       { id: 6, name: 'كسار', itemPrice: 0, price: 10000, total: 3 }
     ],
-    debts: [{id:1, name:'علي عدنان', amount:100000, phone:'لا يوجد', photo:'', cardColor:'#ffffff', textColor:'#111827', history:[{type:'دين جديد', amount:150000, date:'2026-11-17 (01:01 م)', note:'', bgColor:'#ffffff'}, {type:'استلام دفعة', amount:-50000, date:'2026-11-17 (01:04 م)', note:'', bgColor:'#ffffff'}]}],
-    rents: [{id:1, customer:'علي', equipId:4, equipName:'همر × 2', count:2, days:1, itemPrice:0, amount:20000, dailyPrice:10000, unitDailyPrice:10000, phone:'لا يوجد', startDate:'2026-11-17', startTime12:'09:00 ص', status:'active', note:'', photo:'', cardColor:'#ffffff', textColor:'#111827', equipmentItems:[{name:'همر', count:2, itemPrice:0, dailyPrice:10000}]}],
+    debts: [],
+    rents: [],
     logs: []
   };
 
@@ -2970,7 +2970,7 @@
           </div>
           <div class="form-group">
             <label>إيميل حساب درايف</label>
-            <input type="email" id="emailInput" class="form-control" placeholder="lly781061@gmail.com" value="${state.userEmail || DEFAULT_DRIVE_EMAIL}">
+            <input type="email" id="emailInput" class="form-control" placeholder="example@gmail.com" value="${state.userEmail || DEFAULT_DRIVE_EMAIL}">
             <div style="display:flex; gap:8px; margin-top:6px;">
               <button class="btn btn-blue" style="flex:1;" onclick="saveEmailSetting()">💾 حفظ الإيميل</button>
               <button class="btn btn-gray" style="flex:1;" onclick="changeEmailSetting()">✏️ تغيير الإيميل</button>
@@ -3305,7 +3305,7 @@
           <div style="border-top:1px dashed #fde68a;margin-top:8px;padding-top:8px;">
             <div style="font-weight:bold;font-size:12px;margin-bottom:4px;">📥 استيراد ديون من البرنامج القديم</div>
             <div style="font-size:11px;color:#6b7280;margin-bottom:6px;">الصيغة: الاسم | الهاتف | المبلغ | التاريخ | ملاحظة — الموجب دين، والسالب دفعة. اكتب من الأقدم إلى الأحدث.</div>
-            <textarea id="smImport" class="form-control" rows="5" placeholder="امير الصباغ | 07733786991 | 100 | 2026-05-10 22:00 | تصليح"></textarea>
+            <textarea id="smImport" class="form-control" rows="5" placeholder="مثال: الاسم | الهاتف | 100 | 2026-05-10 22:00 | ملاحظة"></textarea>
             <button class="btn btn-teal" style="width:100%;margin-top:6px;" onclick="smartImportDebts()">استيراد الديون</button>
             <button class="btn btn-red" style="width:100%;margin-top:6px;" onclick="smartClearAllDebts()">🗑️ حذف جميع الديون</button>
           </div>
